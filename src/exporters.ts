@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { BFObject, BFProject } from './types';
+import type { BFObject, BFProject, MeshData, Vec3 } from './types';
 import { applyModifiersForDisplay, buildDisplayGeometry, meshFromTRS, voxelRunsForMeshes as voxelRunsForMeshesImpl } from './mesh';
 
 export function downloadBlob(blob: Blob, filename: string) {
@@ -352,3 +352,25 @@ export async function exportEngineZip(project: BFProject): Promise<Blob> {
   return zip.generateAsync({ type: 'blob', mimeType: 'application/zip' });
 }
 function slugify(s: string): string { return (s || 'blendforge').toLowerCase().replace(/[^a-z0-9-_]+/g, '-').slice(0, 60) || 'blendforge'; }
+
+export async function parse3MF(buf: ArrayBuffer): Promise<MeshData[]> {
+  const JSZip = (await import('jszip')).default;
+  const zip = await JSZip.loadAsync(buf);
+  const files = Object.values(zip.files).filter(f => !f.dir);
+  const entry = files.find(f => /3dmodel\.model$/i.test(f.name)) ?? files.find(f => /\.model$/i.test(f.name));
+  if (!entry) throw new Error('No 3D model XML found inside the 3MF archive');
+  const xml = await entry.async('string');
+  const vertices: Vec3[] = [];
+  const vRe = /<vertex\s+x="([\d.eE+-]+)"\s+y="([\d.eE+-]+)"\s+z="([\d.eE+-]+)"/g;
+  let m: RegExpExecArray | null;
+  while ((m = vRe.exec(xml))) vertices.push([parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3])]);
+  const faces: number[][] = [];
+  const tRe = /<triangle\s+v1="(\d+)"\s+v2="(\d+)"\s+v3="(\d+)"/g;
+  while ((m = tRe.exec(xml))) faces.push([+m[1], +m[2], +m[3]]);
+  if (!vertices.length || !faces.length) throw new Error('Empty 3MF model (no vertices/triangles found)');
+  const unitMatch = xml.match(/<model[^>]*\bunit="(\w+)"/);
+  const unit = unitMatch ? unitMatch[1] : '';
+  const mesh: MeshData = { vertices, faces };
+  (mesh as any).__unit = unit;
+  return [mesh];
+}

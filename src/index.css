@@ -183,3 +183,20 @@ input[type=range]::-webkit-slider-thumb{cursor:pointer}
 .modal{border-radius:20px;box-shadow:0 30px 80px -20px #000}
 .toast{background:linear-gradient(135deg,color-mix(in srgb,var(--panel2) 92%,var(--accent)),var(--panel2));border-color:color-mix(in srgb,var(--accent) 60%,transparent)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+/* ===== phase 3: VFX overlays, import drop, TOS, profile ===== */
+.scanlines{position:absolute;inset:0;pointer-events:none;z-index:6;background:repeating-linear-gradient(0deg,rgba(0,0,0,.22) 0 2px,transparent 2px 4px);mix-blend-mode:multiply}
+.letterbox-bar{position:absolute;left:0;right:0;height:9%;background:#000;z-index:7;pointer-events:none}
+.lb-top{top:0}.lb-bottom{bottom:0}
+.glitch-slice{position:absolute;left:0;right:0;pointer-events:none;z-index:8;mix-blend-mode:screen;backdrop-filter:hue-rotate(95deg) saturate(3.2) brightness(1.25);-webkit-backdrop-filter:hue-rotate(95deg) saturate(3.2) brightness(1.25)}
+.gs1{top:18%;height:3.5%;animation:bf-glitch-a .9s steps(2,end) infinite}
+.gs2{top:47%;height:2%;animation:bf-glitch-b 1.3s steps(2,end) infinite}
+.gs3{bottom:14%;height:5%;animation:bf-glitch-a 1.7s steps(2,end) infinite reverse}
+@keyframes bf-glitch-a{0%{transform:translateX(-14px)}50%{transform:translateX(9px)}100%{transform:translateX(-6px)}}
+@keyframes bf-glitch-b{0%{transform:translateX(11px)}50%{transform:translateX(-18px)}100%{transform:translateX(4px)}}
+.drop-overlay{position:absolute;inset:14px;z-index:40;display:grid;place-items:center;text-align:center;border:2.5px dashed var(--accent);border-radius:20px;background:rgba(5,5,8,.72);backdrop-filter:blur(3px);color:#fff;font-weight:800;font-size:17px;padding:20px;pointer-events:none;box-shadow:inset 0 0 60px -20px var(--accent)}
+.avatar-badge{width:56px;height:56px;border-radius:18px;display:grid;place-items:center;font-size:24px;font-weight:900;color:#fff;box-shadow:0 8px 22px -8px var(--accent2);flex:0 0 auto;text-shadow:0 1px 6px rgba(0,0,0,.4)}
+.tos-modal{width:min(640px,94vw);max-height:92dvh;display:flex;flex-direction:column}
+.tos-scroll{overflow-y:auto;padding:16px 20px;display:flex;flex-direction:column;gap:12px}
+.tos-scroll h3{margin:4px 0 2px;font-size:14px;color:var(--accent)}
+.tos-scroll p{margin:0;font-size:13.5px;line-height:1.65;color:var(--text)}

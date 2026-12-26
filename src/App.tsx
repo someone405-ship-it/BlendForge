@@ -8,7 +8,7 @@ import {
   MessageSquare, FolderOpen, Folder, Tag, Clock, History, ChevronDown, ChevronUp, Move, RotateCw, Maximize2,
   Crosshair, Magnet, Grid3x3, Circle, SquareDashed, Swords, Armchair, Lamp, Snowflake, Waves, Flame, Droplets,
   Info, Keyboard, Smartphone, Zap, Aperture, Scan, Check, TriangleAlert, FileJson, Share2, Timer, Repeat,
-  Accessibility, Contrast, WandSparkles, House, Landmark, Dumbbell, Hand, PenTool, Ruler, Cuboid, Type as TypeIcon, Spline, Footprints, Scissors,
+  Accessibility, Contrast, WandSparkles, House, Landmark, Dumbbell, Hand, PenTool, Ruler, Cuboid, Type as TypeIcon, Spline, Footprints, Scissors, User, Scale, ScrollText, ShieldCheck, Languages, FileText,
 } from 'lucide-react';
 import Viewport, { type ViewportApi, type EditSelection } from './components/Viewport';
 import type { BFObject, BFProject, MeshData, Settings, Vec3, Modifiers } from './types';
@@ -17,7 +17,7 @@ import {
   primitiveMesh, boxMesh, sphereMesh, cylinderMesh, planeMesh, combineMeshes, meshFromTRS, cloneMesh,
   subdivideMesh, extrudeFace, insetFace, bevelFace, bridgeFaces, deleteElement, mergeVertices, weldMesh,
   removeLoose, separateLoose, decimateMesh, relaxMesh, flipNormals, meshStats, assignBoxUVs, terrainMesh,
-  terrainHeightAt, worldMatrixOf, tubeBetween, booleanMesh, fillHoles, spinFaces, curveToMesh, textToMesh, transformMesh,
+  terrainHeightAt, worldMatrixOf, tubeBetween, booleanMesh, fillHoles, spinFaces, curveToMesh, textToMesh, transformMesh, geometryToMeshData,
 } from './mesh';
 import {
   ASSET_BUILDERS, chairObjects, treeObjects, roundTreeObjects, rockObjects, houseObjects, robotObjects,
@@ -25,10 +25,18 @@ import {
   robotProject, islandProject, humanoidRig, quadrupedRig, boneObject,
 } from './presets';
 import { buildFromPrompt, buildSceneFromPrompt, paletteFromPrompt, voxelizeImage, localAssistant } from './ai';
-import { downloadBlob, downloadText, exportSTL, exportOBJ, exportGLB, exportFBX, export3MF, parseOBJ, parseSTL, parseGLB, exportEngineZip, buildRobloxExport } from './exporters';
+import { downloadBlob, downloadText, exportSTL, exportOBJ, exportGLB, exportFBX, export3MF, parseOBJ, parseSTL, parseGLB, exportEngineZip, buildRobloxExport, parse3MF } from './exporters';
+import { buildCatalog } from './catalog';
 import { autoSkin, boneWorldPos } from './skin';
 
 const clone = <T,>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
+const TOS_VERSION = 1;
+const I18N: Record<string, Record<string, string>> = {
+  es: { model: 'Modelo', sculpt: 'Esculpir', material: 'Material', animate: 'Animar', rig: 'Rig', render: 'Luz+Render', simulate: 'Simular', world: 'Mundo', annotate: 'Notas', vfx: 'VFX', print: 'Imprimir 3D', game: 'Juegos', project: 'Proyectos', ai: 'IA Studio', mcp: 'MCP · IA', settings: 'Ajustes', help: 'Ayuda' },
+  fr: { model: 'Modèle', sculpt: 'Sculpter', material: 'Matériau', animate: 'Animation', rig: 'Rig', render: 'Lumière+Rendu', simulate: 'Simuler', world: 'Monde', annotate: 'Annoter', vfx: 'VFX', print: 'Impression 3D', game: 'Jeux', project: 'Projets', ai: 'Studio IA', mcp: 'MCP · IA', settings: 'Réglages', help: 'Aide' },
+  de: { model: 'Modell', sculpt: 'Bildhauen', material: 'Material', animate: 'Animieren', rig: 'Rig', render: 'Licht+Render', simulate: 'Simulieren', world: 'Welt', annotate: 'Notizen', vfx: 'VFX', print: '3D-Druck', game: 'Spiele', project: 'Projekte', ai: 'KI Studio', mcp: 'MCP · KI', settings: 'Einstellungen', help: 'Hilfe' },
+  ja: { model: 'モデル', sculpt: 'スカルプト', material: 'マテリアル', animate: 'アニメーション', rig: 'リグ', render: 'ライト+レンダリング', simulate: 'シミュレーション', world: 'ワールド', annotate: '注釈', vfx: 'VFX', print: '3Dプリント', game: 'ゲーム', project: 'プロジェクト', ai: 'AIスタジオ', mcp: 'MCP · AI', settings: '設定', help: 'ヘルプ' },
+};
 const slug = (s: string) => (s || 'blendforge').toLowerCase().replace(/[^a-z0-9-_]+/g, '-').slice(0, 60) || 'blendforge';
 function loadLS<T>(key: string, fallback: T): T { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) as T : fallback; } catch { return fallback; } }
 function saveLS(key: string, val: any) { try { localStorage.setItem(key, JSON.stringify(val)); } catch { /* quota */ } }
@@ -55,6 +63,16 @@ const MAT_PRESETS: { name: string; color: string; metallic: number; roughness: n
   { name: 'Checker', color: '#ffffff', metallic: 0, roughness: 0.6, extra: { textureKind: 'checker', textureScale: 4 } },
   { name: 'Denim', color: '#33507a', metallic: 0, roughness: 0.9, extra: { textureKind: 'noise' } },
   { name: 'Porcelain', color: '#f8fafc', metallic: 0, roughness: 0.18 },
+  { name: 'Rose Gold', color: '#e8b09a', metallic: 1, roughness: 0.32 }, { name: 'Emerald', color: '#0da678', metallic: 0.1, roughness: 0.35 },
+  { name: 'Sapphire', color: '#2f6fed', metallic: 0.2, roughness: 0.3 }, { name: 'Ruby', color: '#c81e3a', metallic: 0.1, roughness: 0.25, extra: { clearcoat: 0.8 } },
+  { name: 'Pearl', color: '#f3ead8', metallic: 0.05, roughness: 0.4, extra: { clearcoat: 0.6 } }, { name: 'Obsidian', color: '#0b0b10', metallic: 0.3, roughness: 0.2, extra: { clearcoat: 1 } },
+  { name: 'Sandstone', color: '#c2a878', metallic: 0, roughness: 0.95, extra: { textureKind: 'noise' } }, { name: 'Terracotta', color: '#b85c38', metallic: 0, roughness: 0.85 },
+  { name: 'Mint', color: '#a7f3d0', metallic: 0, roughness: 0.5 }, { name: 'Lavender', color: '#c4b5fd', metallic: 0, roughness: 0.6 },
+  { name: 'Coral', color: '#ff7f6b', metallic: 0, roughness: 0.55 }, { name: 'Ivory', color: '#f5f0e6', metallic: 0, roughness: 0.7 },
+  { name: 'Bronze', color: '#9a6b3f', metallic: 1, roughness: 0.4 }, { name: 'Steel', color: '#9aa3ad', metallic: 1, roughness: 0.35 },
+  { name: 'Carbon', color: '#17181c', metallic: 0.6, roughness: 0.3, extra: { textureKind: 'checker', textureScale: 8 } }, { name: 'Candy', color: '#f472b6', metallic: 0, roughness: 0.3, extra: { clearcoat: 0.8 } },
+  { name: 'Ocean', color: '#0e7490', metallic: 0.1, roughness: 0.2, extra: { clearcoat: 0.5 } }, { name: 'Forest Floor', color: '#3f6212', metallic: 0, roughness: 1, extra: { textureKind: 'noise' } },
+  { name: 'Molten', color: '#ff5a1f', metallic: 0.2, roughness: 0.5, extra: { emission: '#ff3d00', emissionIntensity: 1.2 } }, { name: 'Hologram', color: '#67e8f9', metallic: 0, roughness: 0.15, extra: { opacity: 0.45, emission: '#22d3ee', emissionIntensity: 0.8 } },
 ];
 const WORKSPACES = [
   { id: 'model', label: 'Model', icon: Box }, { id: 'sculpt', label: 'Sculpt', icon: Hand },
@@ -179,6 +197,7 @@ export default function App() {
   const [bridgeA, setBridgeA] = useState<number | null>(null);
   const [outlinerQuery, setOutlinerQuery] = useState('');
   const [mmPerUnit, setMmPerUnit] = useState(50);
+  const mmPerUnitRef = useRef(50); mmPerUnitRef.current = mmPerUnit;
   const [decimateTarget, setDecimateTarget] = useState(50);
   const [triBudget, setTriBudget] = useState(100000);
   const [gameScale, setGameScale] = useState(1);
@@ -196,7 +215,7 @@ export default function App() {
   const [renderQueue, setRenderQueue] = useState<{ id: string; name: string; url: string; date: string }[]>([]);
   const [passes, setPasses] = useState<{ depth?: string; normal?: string; wire?: string }>({});
   const [grade, setGrade] = useState({ saturation: 100, contrast: 100, hue: 0, brightness: 100 });
-  const [vfx, setVfx] = useState({ glow: false, vignette: false, grain: false, flare: false });
+  const [vfx, setVfx] = useState({ glow: false, vignette: false, grain: false, flare: false, glitch: false, scanlines: false, letterbox: false, chroma: false });
   const [recording, setRecording] = useState(false);
   const recorderRef = useRef<any>(null);
   const [layers, setLayers] = useState<Record<string, { id: string; name: string; mesh: MeshData; mask?: number[] }[]>>({});
@@ -232,10 +251,16 @@ export default function App() {
   const [boolRes, setBoolRes] = useState(40);
   const [spinAngle, setSpinAngle] = useState(180);
   const [spinSteps, setSpinSteps] = useState(8);
+  const [importOpen, setImportOpen] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [tosOpen, setTosOpen] = useState(() => !(settings.tosAccepted && settings.tosVersion === TOS_VERSION));
+  const [tosDeclined, setTosDeclined] = useState(false);
 
   const selected: BFObject | undefined = project.objects.find(o => o.id === selectedId);
   const selectedRef = useRef(selected); selectedRef.current = selected;
   const settingsRef = useRef(settings); settingsRef.current = settings;
+  const editSelectionRef = useRef(editSelection); editSelectionRef.current = editSelection;
+  const tLabel = (id: string, fallback: string) => I18N[settings.language ?? 'en']?.[id] ?? fallback;
 
   const toast = (msg: string) => { setToastMsg(msg); clearTimeout(toastTimer.current); toastTimer.current = setTimeout(() => setToastMsg(''), 3600); };
   const bumpHist = () => setHistTick(x => x + 1);
@@ -385,7 +410,7 @@ export default function App() {
   }, [paletteOpen]);
   // MCP polling
   useEffect(() => {
-    if (!settings.mcpEnabled) { setMcpConnected(false); return; }
+    if (!settings.mcpEnabled || settings.localOnly) { setMcpConnected(false); return; }
     let alive = true;
     const tick = async () => {
       try {
@@ -578,17 +603,40 @@ export default function App() {
     const p = projectRef.current;
     const targets = selected?.kind === 'mesh' ? [selected] : p.objects.filter(o => o.kind === 'mesh' && o.name !== 'Ground' && !o.isTerrain && !o.isWater);
     if (!targets.length) { toast('Add a mesh first'); return; }
-    const dur = p.durationFrames; const keys: BFProject['keyframes'] = [];
+    const dur = Math.max(8, p.durationFrames);
+    const dense = ['orbit', 'pulse', 'shake', 'wobble', 'sway'].includes(kind);
+    const samples = dense ? 13 : 5;
+    const keys: BFProject['keyframes'] = [];
     targets.forEach((o, idx) => {
-      const base = o.position; const jump = kind === 'wave' ? 0.9 : kind === 'bounce' ? 1.6 : 0.55;
-      const frames = [1, Math.round(dur * 0.25), Math.round(dur * 0.5), Math.round(dur * 0.75), dur];
-      frames.forEach((f, i) => {
-        const stagger = kind === 'wave' ? (idx % 4) * 3 : 0;
-        const ff = Math.min(dur, Math.max(1, f + stagger));
-        const up = i % 2 === 0 ? 0 : jump;
-        const y = base[1] + (kind === 'spin' ? 0 : up);
-        keys.push({ id: uid('k'), frame: ff, objectId: o.id, position: [base[0], y, base[2]], rotation: kind === 'spin' ? [o.rotation[0], o.rotation[1] + (i / (frames.length - 1)) * 360, o.rotation[2]] : [...o.rotation], scale: [...o.scale], channels: kind === 'spin' ? ['rotation'] : ['location'] });
-      });
+      const base = o.position;
+      const radius = Math.max(1.6, Math.hypot(base[0], base[2]) || 2.5);
+      const a0 = Math.atan2(base[2], base[0]);
+      const jump = kind === 'wave' ? 0.9 : kind === 'bounce' ? 1.6 : 0.55;
+      for (let si = 0; si < samples; si++) {
+        const t = si / (samples - 1);
+        let frame = Math.round(1 + t * (dur - 1));
+        if (kind === 'wave') frame = Math.min(dur, Math.max(1, frame + (idx % 4) * 3));
+        const pos: Vec3 = [base[0], base[1], base[2]];
+        const rot: Vec3 = [...o.rotation] as Vec3;
+        const scl: Vec3 = [...o.scale] as Vec3;
+        let channels = ['location'];
+        switch (kind) {
+          case 'spin': channels = ['rotation']; rot[1] = o.rotation[1] + t * 360; break;
+          case 'bounce': pos[1] = base[1] + (si % 2 === 0 ? 0 : jump); break;
+          case 'wave': pos[1] = base[1] + Math.sin(t * Math.PI * 4) * 0.45; break;
+          case 'float': pos[1] = base[1] + Math.sin(t * Math.PI * 2) * 0.35; break;
+          case 'orbit': { const a = a0 + t * Math.PI * 2; pos[0] = Math.cos(a) * radius; pos[2] = Math.sin(a) * radius; pos[1] = base[1] + Math.sin(t * Math.PI * 2) * 0.3; channels = ['location', 'rotation']; rot[1] = o.rotation[1] + t * 360; break; }
+          case 'pulse': { const k = 1 + Math.sin(t * Math.PI * 4) * 0.22; scl[0] = o.scale[0] * k; scl[1] = o.scale[1] * k; scl[2] = o.scale[2] * k; channels = ['scale']; break; }
+          case 'shake': pos[0] += Math.sin(si * 12.9898) * 0.12; pos[1] += Math.sin(si * 78.233) * 0.09; pos[2] += Math.cos(si * 37.719) * 0.12; break;
+          case 'rise': pos[1] = base[1] - 1.4 + t * 2.8; break;
+          case 'dive': pos[1] = base[1] + Math.sin(t * Math.PI) * 1.5 - t * 0.4; rot[0] = o.rotation[0] + Math.sin(t * Math.PI) * 24; channels = ['location', 'rotation']; break;
+          case 'sway': channels = ['rotation']; rot[2] = o.rotation[2] + Math.sin(t * Math.PI * 4) * 16; break;
+          case 'wobble': channels = ['rotation', 'scale']; rot[0] = o.rotation[0] + Math.sin(t * Math.PI * 4) * 10; rot[2] = o.rotation[2] + Math.cos(t * Math.PI * 4) * 10; scl[0] = o.scale[0] * (1 + Math.sin(t * Math.PI * 4) * 0.06); scl[2] = o.scale[2] * (1 + Math.cos(t * Math.PI * 4) * 0.06); break;
+          case 'drift': pos[0] = base[0] + t * 4; break;
+          default: pos[1] = base[1] + Math.abs(Math.sin(t * Math.PI * 2)) * jump * 0.5;
+        }
+        keys.push({ id: uid('k'), frame, objectId: o.id, position: pos, rotation: rot, scale: scl, channels, interp: 'smooth' });
+      }
     });
     addKeys(keys);
     toast(kind[0].toUpperCase() + kind.slice(1) + ' animation generated for ' + targets.length + ' object(s) — press Play');
@@ -668,8 +716,36 @@ export default function App() {
   const onFileChosen = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]; e.target.value = '';
     if (!file) return;
-    const purpose = importPurposeRef.current;
+    await handleImportFile(file, importPurposeRef.current);
+  };
+  const purposeByExt = (file: File): string => {
+    const ext = (file.name.split('.').pop() ?? '').toLowerCase();
+    if (ext === 'obj') return 'obj';
+    if (ext === 'stl') return 'stl';
+    if (ext === '3mf') return '3mf';
+    if (ext === 'fbx') return 'fbx';
+    if (ext === 'glb') return 'glb';
+    if (ext === 'gltf') return 'gltf';
+    if (ext === 'json') return 'project';
+    if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'avif'].includes(ext)) return 'imageplane';
+    return 'model';
+  };
+  const handleImportFile = async (file: File, purposeIn: string) => {
+    let purpose = purposeIn === 'model' ? purposeByExt(file) : purposeIn;
     try {
+      void purpose;
+      if (purpose === 'profile') {
+        const txt = await file.text(); const prof = JSON.parse(txt);
+        const cur = settingsRef.current;
+        updateSettings({
+          profileName: prof.profileName ?? prof.name ?? cur.profileName,
+          profileHandle: prof.profileHandle ?? prof.handle ?? cur.profileHandle,
+          profileColor: prof.profileColor ?? prof.color ?? cur.profileColor,
+          profileBio: prof.profileBio ?? prof.bio ?? cur.profileBio,
+          profileCreatedAt: cur.profileCreatedAt || new Date().toISOString().slice(0, 10),
+        });
+        toast('Profile imported'); return;
+      }
       if (purpose === 'project') {
         const txt = await file.text(); const data = JSON.parse(txt);
         if (!data.objects) throw new Error('Not a BlendForge project file');
@@ -705,6 +781,35 @@ export default function App() {
         const objs = meshes.map((m, i) => makeObject({ name: m.name || ('Mesh' + (i + 1)), kind: 'mesh', mesh: { vertices: m.vertices, faces: m.faces, faceUVs: m.faceUVs?.length === m.faces.length ? m.faceUVs : undefined }, position: [i * 1.3, 0.6, 0], material: { ...defaultMaterial(palette[i % palette.length]), roughness: 0.5, metallic: 0.2 } }));
         addObjects(objs); toast('GLB imported: ' + meshes.length + ' mesh(es), fully editable'); return;
       }
+      if (purpose === 'gltf') {
+        const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
+        const url = URL.createObjectURL(file);
+        try {
+          const g = await new GLTFLoader().loadAsync(url);
+          const objs = objectsFromThree(g.scene, file.name.replace(/\.[^.]+$/, ''));
+          if (!objs.length) throw new Error('No meshes found (external .bin/.png resources next to the .gltf may be missing — GLB embeds them)');
+          addObjects(objs); toast('glTF imported: ' + objs.length + ' mesh(es), transforms baked');
+        } finally { URL.revokeObjectURL(url); }
+        return;
+      }
+      if (purpose === 'fbx') {
+        const { FBXLoader } = await import('three/addons/loaders/FBXLoader.js');
+        const buf = await file.arrayBuffer();
+        const grp = new FBXLoader().parse(buf, '');
+        const objs = objectsFromThree(grp as any, file.name.replace(/\.[^.]+$/, ''));
+        if (!objs.length) throw new Error('No meshes found in FBX');
+        addObjects(objs); toast('FBX imported: ' + objs.length + ' mesh(es), transforms baked — fully editable');
+        return;
+      }
+      if (purpose === '3mf') {
+        const buf = await file.arrayBuffer();
+        const meshes = await parse3MF(buf);
+        if (!meshes.length) throw new Error('Empty 3MF');
+        const unit = (meshes[0] as any).__unit as string | undefined;
+        const o = makeObject({ name: file.name.replace(/\.[^.]+$/, '') || 'Model3MF', kind: 'mesh', mesh: meshes[0], material: defaultMaterial('#a8b0bd') });
+        addObjects([o]); toast('3MF imported' + (unit ? ' (units: ' + unit + ')' : '') + ' — scale in the Model tab if needed');
+        return;
+      }
     } catch (err: any) { toast('Import failed: ' + (err?.message ?? err)); }
   };
   function forceFaceUVCount(m: { faceUVs?: [number, number][][]; faces: number[][] }) { return m.faceUVs && m.faceUVs.length === m.faces.length ? m.faceUVs : undefined; }
@@ -732,7 +837,7 @@ export default function App() {
     const text = chatInput.trim(); if (!text) return;
     setChatInput('');
     setChatMsgs(m => [...m, { role: 'user', text }]);
-    if (settings.aiEndpoint) {
+    if (settings.aiEndpoint && !settings.localOnly) {
       setChatBusy(true);
       try {
         const res = await fetch(settings.aiEndpoint, {
@@ -1031,6 +1136,178 @@ export default function App() {
     addKeys(keys);
     toast(kind === 'walk' ? 'Walk cycle generated (24 frames, smooth) — press play' : 'Jump animation generated — press play');
   };
+  const TOS_SECTIONS: { title: string; body: string }[] = [
+    { title: '1. Agreement', body: 'Welcome to BlendForge. By using this app you agree to these Terms of Service ("Terms"). If you do not agree, please do not use BlendForge. "BlendForge" means this app, its PWA/native shells and its MCP bridge, provided by its maintainers as-is.' },
+    { title: '2. What BlendForge is', body: 'BlendForge is a local-first 3D creation tool: modelling, sculpting, animation, rigging, simulation, rendering and export, running on your device. Your projects are stored in your browser or device storage. Mascot-free, account-free by default: there is no BlendForge account system.' },
+    { title: '3. Your content', body: 'You own the models, images, animations and projects you create here. Files you export (GLB, glTF, FBX, OBJ, STL, 3MF, PNG, video, engine packs) are yours to use — including commercially — subject to the rights in anything you imported into them.' },
+    { title: '4. Community rules', body: 'Be kind and lawful. When sharing, publishing or collaborating you must not: harass, threaten or impersonate others; upload or redistribute content you do not have the rights to; create malware, scams or illegal material; or attempt to disrupt shared services or other peoples devices or accounts. Maintainers may remove access for abuse of any hosted services.' },
+    { title: '5. Imports & third-party material', body: 'You are responsible for every file you import (models, textures, images, fonts) and for following their licences. After export, the terms of the destination apply — for example the terms of the game engine, platform or slicer you use the file in.' },
+    { title: '6. AI & MCP features', body: 'On-device generation works offline. Cloud AI/render features run only when you configure your own endpoint and, for renders, explicitly confirm the upload. AI output can be inaccurate or unsuitable — review generated models, materials and text before publishing, selling or 3D-printing them. You are responsible for content you prompt, generate or connect via MCP clients.' },
+    { title: '7. Privacy & your data', body: 'BlendForge collects no analytics by default and profiles live only on your device (local storage, exportable as JSON). Browsers may evict local data, so export backups of important work. "Local-only mode" in Settings disables the MCP bridge and cloud endpoints. Connections to endpoints you configure are governed by those providers policies.' },
+    { title: '8. No warranty', body: 'BlendForge is provided "as is", without warranties of any kind, including fitness for a particular purpose or uninterrupted operation. Use it at your own risk and keep backups of your projects.' },
+    { title: '9. Changes to these terms', body: 'These terms may be updated. Material changes increase the version number and BlendForge will ask you to agree again before continuing. The version you accepted is shown in Settings.' },
+    { title: '10. Affiliation & fair note', body: 'BlendForge is an independent project with original code, copy and artwork. Desktop-style workflows are inspired by common 3D-modelling conventions; BlendForge is not affiliated with or endorsed by the Blender Foundation or any engine/platform named in exports. This summary is plain-language information, not legal advice.' },
+  ];
+  // ---- phase 3 helpers (catalog + import + VFX) ----
+  const addPrimMat = (kind: string, m: any, f: number) => {
+    const before = new Set(projectRef.current.objects.map(o => o.id));
+    addPrimitive(kind);
+    const added = projectRef.current.objects.filter(o => !before.has(o.id));
+    const t = added[added.length - 1]; if (!t) return;
+    const sc = Math.max(0.02, f);
+    updateObject(t.id, { material: { ...defaultMaterial(m.color), metallic: m.metallic, roughness: m.roughness, ...((m as any).extra ?? {}) }, scale: [t.scale[0] * sc, t.scale[1] * sc, t.scale[2] * sc] }, 'force');
+  };
+  const applyMatPreset = (m: any) => {
+    const o = selectedRef.current; if (!o || o.kind !== 'mesh') { toast('Select a mesh first'); return; }
+    updateObject(o.id, { material: { ...defaultMaterial(m.color), metallic: m.metallic, roughness: m.roughness, ...((m as any).extra ?? {}) } }, 'force');
+    toast(m.name + ' applied to ' + o.name);
+  };
+  const colourSelected = (hex: string) => {
+    const o = selectedRef.current; if (!o) { toast('Select an object first'); return; }
+    updateObject(o.id, { material: { ...o.material, color: hex } }, 'force');
+  };
+  const meshOpSel = (fn: (m: MeshData) => MeshData, msg: string) => {
+    const o = selectedRef.current; if (!o?.mesh) { toast('Select a mesh first'); return; }
+    applyMeshOp(o.id, fn, msg);
+  };
+  const withFaceSel = (cb: (face: number) => void) => {
+    const f = editSelectionRef.current.face;
+    if (f === null || f === undefined) { toast('Tap a face in Face mode first (Model tab)'); setMode('face'); return; }
+    cb(f);
+  };
+  const spinFaceSel = (angle: number, steps: number) => {
+    const o = selectedRef.current; const f = editSelectionRef.current.face;
+    if (!o?.mesh || f === null || f === undefined) { toast('Tap a face in Face mode first'); setMode('face'); return; }
+    const face = o.mesh.faces[f]; if (!face?.length) { toast('Selected face is gone — tap a face again'); return; }
+    const c = face.reduce((a, vi) => [a[0] + o.mesh!.vertices[vi][0], a[1] + o.mesh!.vertices[vi][1], a[2] + o.mesh!.vertices[vi][2]], [0, 0, 0] as Vec3).map(x => x / face.length) as Vec3;
+    applyMeshOp(o.id, m => spinFaces(m, [f], [0, 0, 1], c, angle, steps), 'Face spun ' + angle + '°');
+  };
+  const separateLooseSel = () => {
+    const o = selectedRef.current; if (!o?.mesh) { toast('Select a mesh first'); return; }
+    const parts = separateLoose(cloneMesh(o.mesh));
+    if (parts.length < 2) { toast('Mesh is already one connected piece'); return; }
+    const frags = parts.map((pp, i) => makeObject({ name: o.name + ' part ' + (i + 1), kind: 'mesh', mesh: pp, position: [...o.position] as Vec3, rotation: [...o.rotation] as Vec3, scale: [...o.scale] as Vec3, material: clone(o.material), smoothShading: o.smoothShading }));
+    updateProject(pr => { pr.objects = [...pr.objects.filter(x => x.id !== o.id), ...frags]; return pr; }, 'force');
+    if (frags[0]) setSelectedId(frags[0].id);
+    toast('Separated into ' + frags.length + ' objects');
+  };
+  const bakeTransformSel = () => {
+    const o = selectedRef.current; if (!o?.mesh) { toast('Select a mesh first'); return; }
+    const M = new THREE.Matrix4().compose(new THREE.Vector3(...o.position), new THREE.Quaternion().setFromEuler(new THREE.Euler(THREE.MathUtils.degToRad(o.rotation[0]), THREE.MathUtils.degToRad(o.rotation[1]), THREE.MathUtils.degToRad(o.rotation[2]))), new THREE.Vector3(...o.scale));
+    const baked = transformMesh(o.mesh, M);
+    updateProject(pr => { const t = pr.objects.find(x => x.id === o.id); if (t) { t.mesh = baked; t.position = [0, 0, 0]; t.rotation = [0, 0, 0]; t.scale = [1, 1, 1]; } return pr; }, 'force');
+    toast('Object transform baked into mesh (object reset to origin)');
+  };
+  const toggleDoubleSide = () => { const o = selectedRef.current; if (!o) return toast('Select an object first'); updateObject(o.id, { doubleSide: !o.doubleSide }, 'force'); };
+  const toggleSmoothSel = () => { const o = selectedRef.current; if (!o) return toast('Select an object first'); updateObject(o.id, { smoothShading: !o.smoothShading }, 'force'); };
+  const toggleWireSel = () => { const o = selectedRef.current; if (!o?.mesh) return toast('Select a mesh first'); updateObject(o.id, { modifiers: { ...(o.modifiers ?? ({} as any)), wireframe: !o.modifiers?.wireframe } as any }, 'force'); };
+  const toggleSubdivSel = () => { const o = selectedRef.current; if (!o?.mesh) return toast('Select a mesh first'); updateObject(o.id, { modifiers: { ...(o.modifiers ?? ({} as any)), subdiv: !o.modifiers?.subdiv, subdivLevels: o.modifiers?.subdivLevels ?? 2 } as any }, 'force'); };
+  const nudgeSel = (dx: number, dy: number, dz: number) => { const o = selectedRef.current; if (!o) return toast('Select an object first'); updateObject(o.id, { position: [o.position[0] + dx, o.position[1] + dy, o.position[2] + dz] as Vec3 }); };
+  const rotateYSel = (deg: number) => { const o = selectedRef.current; if (!o) return toast('Select an object first'); updateObject(o.id, { rotation: [o.rotation[0], o.rotation[1] + deg, o.rotation[2]] as Vec3 }); };
+  const scaleSelBy = (f: number) => { const o = selectedRef.current; if (!o) return toast('Select an object first'); updateObject(o.id, { scale: [o.scale[0] * f, o.scale[1] * f, o.scale[2] * f] as Vec3 }); };
+  const resetTransformSel = () => { const o = selectedRef.current; if (!o) return toast('Select an object first'); updateObject(o.id, { position: [0, 0.6, 0], rotation: [0, 0, 0], scale: [1, 1, 1] }, 'force'); toast('Transform reset'); };
+  const insertAssetByKey = (key: string) => { const objs = (ASSET_BUILDERS as any)[key]?.([0, 0, 0]); if (objs?.length) { addObjects(objs); toast(key.replace(/Objects$/, '') + ' inserted'); } };
+  const buildPromptCmd = (prompt: string) => { const r = buildFromPrompt(prompt); addObjects(r.objects); toast(r.notes || 'Built: ' + prompt); };
+  const buildSceneCmd = (prompt: string) => { const r = buildSceneFromPrompt(prompt); addObjects(r.objects, false); toast(r.notes || 'Scene built: ' + prompt); };
+  const skyCmd = (patch: Partial<BFProject['world']>, msg: string) => { updateWorld(patch, 'force'); if (msg) toast(msg); };
+  const gotoWorkspace = (id: string) => { setWorkspace(id as any); setPanelOpen(true); };
+  const autoSkinSel = () => {
+    const o = selectedRef.current; if (!o?.mesh) { toast('Select a mesh first'); return; }
+    if (!projectRef.current.objects.some(x => x.kind === 'bone')) { toast('Add a rig first (Rig tab), then auto-skin'); return; }
+    const skin = autoSkin(projectRef.current.objects, o);
+    updateObject(o.id, { skin }, 'force');
+    toast('Auto-skinned to ' + Object.keys(skin.weights).length + ' bones');
+  };
+  const centerBedSel = () => {
+    const o = selectedRef.current; if (!o?.mesh) { toast('Select a mesh first'); return; }
+    const vs = o.mesh.vertices;
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    vs.forEach(v => v.forEach((x, i) => { const w = x * o.scale[i]; min[i] = Math.min(min[i], w); max[i] = Math.max(max[i], w); }));
+    updateObject(o.id, { position: [o.position[0] - (min[0] + max[0]) / 2, o.position[1] - min[1], o.position[2] - (min[2] + max[2]) / 2] as Vec3 }, 'force');
+    toast('Centered on the print bed');
+  };
+  const layFlatSel = () => { const o = selectedRef.current; if (!o) return toast('Select an object first'); updateObject(o.id, { rotation: [90, o.rotation[1], o.rotation[2]] as Vec3 }, 'force'); };
+  const scaleToMmSel = () => {
+    const o = selectedRef.current; if (!o?.mesh) { toast('Select a mesh first'); return; }
+    const s = meshStats(o.mesh);
+    const maxDim = Math.max(...s.dims.map((d, i) => Math.abs(d * o.scale[i])));
+    if (maxDim < 0.0001) return;
+    const f = 100 / (maxDim * (mmPerUnitRef.current || 50));
+    updateObject(o.id, { scale: [o.scale[0] * f, o.scale[1] * f, o.scale[2] * f] as Vec3 }, 'force');
+    toast('Scaled so the longest side is 100 mm');
+  };
+  const checkWatertightSel = () => {
+    const o = selectedRef.current; if (!o?.mesh) { toast('Select a mesh first'); return; }
+    const s = meshStats(o.mesh);
+    toast(s.watertight ? o.name + ' is watertight ✓ (' + s.tris + ' tris)' : o.name + ' has ' + s.nonManifold + ' open/non-manifold edges — try Mesh: fill holes / weld');
+  };
+  const EMITTER_PRESETS: Record<string, { type: any; color: string; rate: number; size: number; pos: Vec3; label: string }> = {
+    'Fire fountain': { type: 'fire', color: '#fb923c', rate: 18, size: 0.13, pos: [0, 0.4, 0], label: 'Fire fountain' },
+    'Magic sparkles': { type: 'sparks', color: '#f472b6', rate: 14, size: 0.07, pos: [0, 1, 0], label: 'Magic sparkles' },
+    'Rain shower': { type: 'water', color: '#38bdf8', rate: 20, size: 0.05, pos: [0, 6, 0], label: 'Rain shower' },
+    'Snowfall': { type: 'snow', color: '#f8fafc', rate: 16, size: 0.06, pos: [0, 7, 0], label: 'Snowfall' },
+    'Mist machine': { type: 'smoke', color: '#9ca3af', rate: 6, size: 0.3, pos: [0, 0.5, 0], label: 'Mist machine' },
+    'Explosion burst': { type: 'sparks', color: '#fb923c', rate: 20, size: 0.16, pos: [0, 1, 0], label: 'Explosion burst' },
+    'Bubble bath': { type: 'bubbles', color: '#a5f3fc', rate: 12, size: 0.08, pos: [0, 0.4, 0], label: 'Bubble bath' },
+    'Ember drift': { type: 'fire', color: '#f97316', rate: 8, size: 0.05, pos: [0, 0.6, 0], label: 'Ember drift' },
+  };
+  const addEmitterPreset = (name: string) => {
+    const pr = EMITTER_PRESETS[name]; if (!pr) return;
+    const base = selectedRef.current;
+    const pos: Vec3 = name === 'Rain shower' || name === 'Snowfall' ? [...pr.pos] as Vec3 : base ? [base.position[0], Math.max(0.4, base.position[1]), base.position[2]] : [...pr.pos] as Vec3;
+    const e = makeObject({ name: pr.label + ' emitter', kind: 'emitter', position: pos, emitter: { type: pr.type, rate: pr.rate, color: pr.color, size: pr.size, enabled: true } });
+    addObjects([e]); toast(pr.label + ' on — play physics in Simulate to see it');
+  };
+  const addLightning = () => {
+    const x0 = Math.random() * 4 - 2, z0 = Math.random() * 4 - 2;
+    const segs = 8; const pts: Vec3[] = [];
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      pts.push([x0 + (Math.random() - 0.5) * 1.7 * (1 - t * 0.55), 9 - t * 9, z0 + (Math.random() - 0.5) * 1.7 * (1 - t * 0.55)] as Vec3);
+    }
+    const parts: { mesh: MeshData }[] = [];
+    for (let i = 0; i < segs; i++) parts.push({ mesh: tubeBetween(pts[i], pts[i + 1], 0.05 - (i / segs) * 0.03, 8) });
+    const mid = pts[3];
+    const branchEnd: Vec3 = [mid[0] + 1.1, mid[1] - 1.6, mid[2] + 0.5];
+    parts.push({ mesh: tubeBetween(mid, branchEnd, 0.022, 8) });
+    const bolt = makeObject({ name: 'Lightning bolt', kind: 'mesh', mesh: combineMeshes(parts), material: { ...defaultMaterial('#bfe3ff'), emission: '#7dd3fc', emissionIntensity: 3.2, roughness: 0.4 }, smoothShading: true });
+    const flash = makeObject({ name: 'Lightning flash', kind: 'light', position: [x0, 5, z0], light: { type: 'point', color: '#cfe8ff', intensity: 160, angle: 0.6, distance: 0, shadow: false, size: 1 } });
+    addObjects([bolt, flash]);
+    toast('Lightning strike added — keyframe the flash light to flicker it');
+  };
+  const objectsFromThree = (root: THREE.Object3D, fallbackName: string): BFObject[] => {
+    const out: BFObject[] = [];
+    root.updateMatrixWorld(true);
+    root.traverse((n: any) => {
+      if (n.isMesh && n.geometry) {
+        try {
+          const g = n.geometry.clone();
+          g.applyMatrix4(n.matrixWorld);
+          let md = geometryToMeshData(g);
+          g.dispose?.();
+          if (!md.faceUVs) md = assignBoxUVs(md);
+          md = weldMesh(md, 1e-5);
+          const col = (n.material as any)?.color?.getHexString ? '#' + (n.material.color.getHexString()) : '#8b93a7';
+          out.push(makeObject({ name: n.name || fallbackName, kind: 'mesh', mesh: md, material: { ...defaultMaterial(col), roughness: 0.55, metallic: 0.15 } }));
+        } catch { /* skip unreadable mesh */ }
+      }
+    });
+    return out;
+  };
+  const GRADE_PRESETS: Record<string, { saturation: number; contrast: number; hue: number; brightness: number }> = {
+    'Cinematic': { saturation: 88, contrast: 118, hue: -8, brightness: 94 },
+    'Vivid': { saturation: 165, contrast: 112, hue: 0, brightness: 104 },
+    'B&W': { saturation: 0, contrast: 125, hue: 0, brightness: 102 },
+    'Warm': { saturation: 118, contrast: 104, hue: -16, brightness: 106 },
+    'Neon Night': { saturation: 175, contrast: 125, hue: 18, brightness: 92 },
+    "Vintage '74": { saturation: 92, contrast: 108, hue: -24, brightness: 108 },
+    'Arctic': { saturation: 78, contrast: 106, hue: -38, brightness: 112 },
+    'Matrix': { saturation: 150, contrast: 135, hue: 70, brightness: 96 },
+    'Pastel Dream': { saturation: 72, contrast: 96, hue: 14, brightness: 116 },
+    'Sunset Dream': { saturation: 138, contrast: 114, hue: -28, brightness: 100 },
+  };
+  const setGradePreset = (name: string) => { const g = GRADE_PRESETS[name]; if (!g) return; setGrade(g); toast(name + ' grade applied'); };
+  const setVfxKey = (k: string, v: boolean) => setVfx(s2 => ({ ...s2, [k]: v } as any));
   const panelModel = () => (
     <>
       <Section title="Selected object" icon={Crosshair}>
@@ -1662,6 +1939,10 @@ export default function App() {
             }}>{t === 'fire' ? <Flame size={16} /> : t === 'water' ? <Droplets size={16} /> : t === 'snow' ? <Snowflake size={16} /> : <Wind size={16} />}{t}</button>
           ))}
         </div>
+        <label>Scene preset emitters</label>
+        <div className="grid3">
+          {Object.keys(EMITTER_PRESETS).map(n => <button key={n} onClick={() => addEmitterPreset(n)}><Sparkles size={15} />{n}</button>)}
+        </div>
         {sel?.kind === 'emitter' && sel.emitter && <div className="card">
           <SliderRow label="Rate" value={sel.emitter.rate} min={1} max={20} step={1} onChange={(v: number) => updateObject(sel.id, { emitter: { ...sel.emitter!, rate: Math.round(v) } })} fmt={(v: number) => String(Math.round(v))} />
           <SliderRow label="Size" value={sel.emitter.size} min={0.03} max={0.4} step={0.01} onChange={(v: number) => updateObject(sel.id, { emitter: { ...sel.emitter!, size: v } })} />
@@ -1792,21 +2073,36 @@ export default function App() {
         <SliderRow label="Hue shift" value={grade.hue} min={-180} max={180} step={1} onChange={(v: number) => setGrade(g => ({ ...g, hue: v }))} fmt={(v: number) => Math.round(v) + '°'} />
         <SliderRow label="Brightness" value={grade.brightness} min={40} max={180} step={1} onChange={(v: number) => setGrade(g => ({ ...g, brightness: v }))} fmt={(v: number) => Math.round(v) + '%'} />
         <div className="hint">Exposure is baked into renders; saturation/contrast/hue/brightness are live preview grades (also applied to PNG stills via the canvas filter at capture time in most browsers — otherwise use Exposure for guaranteed baked grading).</div>
-        <div className="row">{(['Cinematic', 'Vivid', 'B&W', 'Warm'] as const).map(p => (
-          <button key={p} onClick={() => {
-            if (p === 'Cinematic') setGrade({ saturation: 88, contrast: 118, hue: -8, brightness: 94 });
-            if (p === 'Vivid') setGrade({ saturation: 165, contrast: 112, hue: 0, brightness: 104 });
-            if (p === 'B&W') setGrade({ saturation: 0, contrast: 125, hue: 0, brightness: 102 });
-            if (p === 'Warm') setGrade({ saturation: 118, contrast: 104, hue: -16, brightness: 106 });
-            toast(p + ' grade applied');
-          }}>{p}</button>))}</div>
+        <div className="row">{Object.keys(GRADE_PRESETS).map(p => (
+          <button key={p} onClick={() => setGradePreset(p)}>{p}</button>))}</div>
       </Section>
       <Section title="Lens & glow" icon={Sparkles}>
         <Toggle label="Vignette" checked={vfx.vignette} onChange={(v: boolean) => setVfx(s => ({ ...s, vignette: v }))} />
         <Toggle label="Film grain" checked={vfx.grain} onChange={(v: boolean) => setVfx(s => ({ ...s, grain: v }))} />
         <Toggle label="Glow (preview halo)" checked={vfx.glow} onChange={(v: boolean) => setVfx(s => ({ ...s, glow: v }))} />
         <Toggle label="Lens flare" checked={vfx.flare} onChange={(v: boolean) => setVfx(s => ({ ...s, flare: v }))} />
+        <Toggle label="Glitch slices" checked={vfx.glitch} onChange={(v: boolean) => setVfx(s2 => ({ ...s2, glitch: v } as any))} />
+        <Toggle label="Scanlines (CRT)" checked={vfx.scanlines} onChange={(v: boolean) => setVfx(s2 => ({ ...s2, scanlines: v } as any))} />
+        <Toggle label="Chromatic aberration (RGB split)" checked={vfx.chroma} onChange={(v: boolean) => setVfx(s2 => ({ ...s2, chroma: v } as any))} />
+        <Toggle label="Letterbox cinema bars" checked={vfx.letterbox} onChange={(v: boolean) => setVfx(s2 => ({ ...s2, letterbox: v } as any))} />
         <div className="hint">These are preview overlays on the viewport so you can judge the look while editing.</div>
+      </Section>
+      <Section title="Atmosphere generators" icon={Cloud}>
+        <div className="grid3">
+          {Object.keys(EMITTER_PRESETS).map(n => <button key={n} onClick={() => addEmitterPreset(n)}>{n}</button>)}
+        </div>
+        <div className="row">
+          <button onClick={addLightning}><Zap size={16} />Lightning strike</button>
+          <button onClick={() => { addLightning(); setTimeout(addLightning, 450); }}><Zap size={16} />Double strike</button>
+        </div>
+        <label>One-tap looks (grade + screen FX)</label>
+        <div className="grid4">
+          <button onClick={() => { setGradePreset('Neon Night'); setVfxKey('chroma', true); setVfxKey('vignette', true); }}>Cyberpunk</button>
+          <button onClick={() => { setGradePreset("Vintage '74"); setVfxKey('grain', true); setVfxKey('scanlines', true); }}>VHS tape</button>
+          <button onClick={() => { setGradePreset('Cinematic'); setVfxKey('letterbox', true); setVfxKey('grain', true); }}>Cinema</button>
+          <button onClick={() => { setVfx({ glow: false, vignette: false, grain: false, flare: false, glitch: false, scanlines: false, letterbox: false, chroma: false }); setGradePreset('Vivid'); }}>Clean</button>
+        </div>
+        <div className="hint">Emitters animate with physics playing (Simulate tab). Lightning builds a real jagged bolt mesh + flash light you can keyframe, move and recolour.</div>
       </Section>
       <Section title="Green screen / masking" icon={Clapperboard}>
         <Toggle label="Chroma-key background (transparent)" checked={project.world.chromaKey} onChange={(v: boolean) => updateWorld({ chromaKey: v }, 'force')} />
@@ -2117,6 +2413,11 @@ export default function App() {
       midnight: { bg: '#05070f', env: 'night', fog: true, fogD: 0.016, sun: '#8fb4ff', intensity: 0.9, pos: [4, 9, -3], rot: [-65, 30, 0], msg: 'Midnight: cool moonlight + night sky' },
       studio: { bg: '#101319', env: 'studio', fog: false, fogD: 0, sun: '#ffffff', intensity: 2.2, pos: [5, 7, 5], rot: [-50, 35, 0], msg: 'Studio lighting: neutral key light + room reflections' },
       storm: { bg: '#2a323d', env: 'storm', fog: true, fogD: 0.028, sun: '#aebfd2', intensity: 1.3, pos: [3, 8, 2], rot: [-55, 20, 0], msg: 'Storm: grey sky, heavy fog, soft top light' },
+      neon: { bg: '#0b0618', env: 'night', fog: true, fogD: 0.02, sun: '#f472b6', intensity: 2.4, pos: [-6, 3, 4], rot: [-30, -40, 0], msg: 'Neon night: pink key light in dark fog' },
+      dawn: { bg: '#7a5a6e', env: 'sunset', fog: true, fogD: 0.006, sun: '#ffd9a0', intensity: 2.4, pos: [6, 2.5, -2], rot: [-18, 55, 0], msg: 'Dawn: low soft sunrise' },
+      ember: { bg: '#1c0f08', env: 'none', fog: true, fogD: 0.012, sun: '#ff8c3b', intensity: 3.4, pos: [2, 2.2, 3], rot: [-22, 30, 0], msg: 'Ember: warm firelight glow' },
+      arctic: { bg: '#b8c9d9', env: 'day', fog: true, fogD: 0.01, sun: '#eaf4ff', intensity: 2.6, pos: [4, 9, 2], rot: [-62, 25, 0], msg: 'Arctic: bright cold daylight' },
+      candy: { bg: '#2b1030', env: 'sunset', fog: false, fogD: 0, sun: '#ff9de2', intensity: 2.8, pos: [-5, 4, 5], rot: [-40, -35, 0], msg: 'Candy sky: playful pink sunset' },
     };
     const pr = presets[mood]; if (!pr) return;
     updateProject(p => {
@@ -2179,6 +2480,35 @@ export default function App() {
   };
   const panelSettings = () => (
     <>
+      <Section title="Profile" icon={User}>
+        <div className="card">
+          <div className="row" style={{ alignItems: 'center' }}>
+            <div className="avatar-badge" style={{ background: settings.profileColor ?? '#f97316' }}>{(settings.profileName ?? 'C').slice(0, 1).toUpperCase()}</div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <b>{settings.profileName || 'Creator'}</b>
+              <div className="smalltxt">{settings.profileHandle || '@creator'} · on BlendForge since {settings.profileCreatedAt || 'your first visit'}</div>
+              {settings.profileBio && <div className="smalltxt" style={{ color: 'var(--text)' }}>{settings.profileBio}</div>}
+            </div>
+          </div>
+        </div>
+        <label>Display name</label>
+        <input value={settings.profileName ?? ''} onChange={e => updateSettings({ profileName: e.target.value })} placeholder="Creator" />
+        <label>Handle</label>
+        <input value={settings.profileHandle ?? ''} onChange={e => updateSettings({ profileHandle: e.target.value })} placeholder="@creator" />
+        <label>Avatar colour</label>
+        <div className="row">
+          <input type="color" value={settings.profileColor ?? '#f97316'} onChange={e => updateSettings({ profileColor: e.target.value })} style={{ flex: '0 0 56px' }} />
+          <input value={settings.profileColor ?? '#f97316'} onChange={e => updateSettings({ profileColor: e.target.value })} />
+        </div>
+        <label>Bio</label>
+        <textarea rows={2} value={settings.profileBio ?? ''} onChange={e => updateSettings({ profileBio: e.target.value })} placeholder="I build low-poly worlds in BlendForge…" />
+        <div className="row">
+          <button onClick={async () => { const prof = { profileName: settings.profileName, profileHandle: settings.profileHandle, profileColor: settings.profileColor, profileBio: settings.profileBio, profileCreatedAt: settings.profileCreatedAt || new Date().toISOString().slice(0, 10) }; try { await navigator.clipboard.writeText(JSON.stringify(prof, null, 2)); toast('Profile JSON copied'); } catch { toast('Clipboard blocked — long-press to copy from the bio field'); } }}><Copy size={15} />Copy profile JSON</button>
+          <button onClick={() => openImport('profile')}><Upload size={15} />Import profile…</button>
+        </div>
+        <button onClick={() => { if (!settings.profileCreatedAt) updateSettings({ profileCreatedAt: new Date().toISOString().slice(0, 10) }); toast('Profile saved on this device'); }}><Check size={15} />Save profile</button>
+        <div className="hint">Your profile never leaves this device unless you export it. It labels shared exports and MCP sessions.</div>
+      </Section>
       <Section title="Appearance" icon={Contrast}>
         <label>Theme (Black is the house theme)</label>
         <div className="row">
@@ -2263,6 +2593,26 @@ export default function App() {
           <button onClick={() => updateSettings({ brushRadius: 0.9, brushStrength: 0.5 })}>Standard</button>
           <button onClick={() => updateSettings({ brushRadius: 1.8, brushStrength: 0.35 })}>Broad strokes</button>
         </div>
+      </Section>
+      <Section title="Legal, privacy & rules" icon={Scale}>
+        <div className="card smalltxt" style={{ lineHeight: 1.75 }}>
+          <div style={{ fontWeight: 800, color: 'var(--text)', fontSize: 13 }}>Community rules</div>
+          <div>1. Be kind — no harassment in shared spaces.</div>
+          <div>2. Only share content you have the rights to.</div>
+          <div>3. No malware, scams or illegal material.</div>
+          <div>4. Respect other creators' names and attribution.</div>
+          <div>5. Review AI-generated output before publishing or printing.</div>
+          <div>6. Keep backups — local storage can be cleared by the browser.</div>
+        </div>
+        <label><Languages size={13} /> Interface language (workspace names)</label>
+        <div className="row">{([['en', 'English'], ['es', 'Español'], ['fr', 'Français'], ['de', 'Deutsch'], ['ja', '日本語']] as const).map(([code, name]) => <button key={code} className={(settings.language ?? 'en') === code ? 'active' : ''} onClick={() => updateSettings({ language: code })}>{name}</button>)}</div>
+        <Toggle label="Local-only mode (disable MCP bridge + cloud endpoints)" checked={settings.localOnly ?? false} onChange={(v: boolean) => updateSettings({ localOnly: v })} />
+        <Toggle label="Anonymous analytics (BlendForge sends nothing by default)" checked={settings.telemetry ?? false} onChange={(v: boolean) => updateSettings({ telemetry: v })} />
+        <div className="row">
+          <button onClick={() => { setTosOpen(true); setTosDeclined(false); }}><ScrollText size={15} />View Terms of Service</button>
+          <button onClick={() => doExport('json')}><Download size={15} />Download my data (project JSON)</button>
+        </div>
+        <div className="hint">Terms version accepted: v{settings.tosVersion ?? 1}. {ALL_COMMANDS.length.toLocaleString()} one-tap operations live in the command palette (Ctrl/⌘ K) — every primitive × material × size, mesh edits, motions, grades, emitters, engines and more.</div>
       </Section>
       <Section title="About" icon={Info}>
         <div className="card">
@@ -2369,8 +2719,38 @@ export default function App() {
     { label: 'New blank project', hint: 'Projects', run: () => loadProject(emptyProject('Untitled'), 'blank project') },
     { label: 'Load island sample', hint: 'Projects', run: () => loadProject(islandProject(), 'island') },
   ];
-  const filteredCommands = COMMANDS.filter(c => !paletteQuery || (c.label + ' ' + c.hint).toLowerCase().includes(paletteQuery.toLowerCase()));
-  const viewportFilter = `saturate(${grade.saturation}%) contrast(${grade.contrast}%) hue-rotate(${grade.hue}deg) brightness(${grade.brightness}%)${vfx.glow ? ' drop-shadow(0 0 22px rgba(249,115,22,0.35))' : ''}`;
+  const CATALOG = useMemo(() => buildCatalog({
+    mats: MAT_PRESETS, prims: PRIMITIVES.slice(0, 9), assetKeys: Object.keys(ASSET_BUILDERS),
+    faceAmt: { extrude: extrudeAmt, inset: insetAmt, bevel: bevelAmt },
+    moods: ['golden', 'midnight', 'studio', 'storm', 'neon', 'dawn', 'ember', 'arctic', 'candy'],
+    skies: [
+      { label: 'Studio', patch: { envPreset: 'studio', skyMode: 'color' }, msg: 'Studio HDRI environment' },
+      { label: 'Sunset', patch: { envPreset: 'sunset', skyMode: 'gradient', fogEnabled: true, fogDensity: 0.008 }, msg: 'Golden-hour sunset sky' },
+      { label: 'Day', patch: { envPreset: 'day', skyMode: 'gradient', fogEnabled: false }, msg: 'Clear day sky' },
+      { label: 'Night', patch: { envPreset: 'night', skyMode: 'gradient', fogDensity: 0.014, fogEnabled: true }, msg: 'Night sky' },
+      { label: 'Forest', patch: { envPreset: 'forest', skyMode: 'gradient', fogEnabled: true, fogDensity: 0.02 }, msg: 'Forest clearing ambience' },
+      { label: 'Storm', patch: { envPreset: 'storm', skyMode: 'gradient', fogEnabled: true, fogDensity: 0.03 }, msg: 'Stormy overcast' },
+      { label: 'None', patch: { envPreset: 'none', skyMode: 'color' }, msg: 'Environment reflections off' },
+    ],
+    workspaces: WORKSPACES,
+    addPrimMat, applyMat: applyMatPreset, colourSelected, meshOp: meshOpSel, withFace: withFaceSel, spinFace: spinFaceSel,
+    separateLoose: separateLooseSel, bakeTransform: bakeTransformSel, toggleDoubleSide, toggleSmooth: toggleSmoothSel, toggleWire: toggleWireSel, toggleSubdiv: toggleSubdivSel,
+    nudge: nudgeSel, rotateY: rotateYSel, scaleSel: scaleSelBy, resetTransform: resetTransformSel,
+    motionPreset, insertAsset: insertAssetByKey, buildPrompt: buildPromptCmd, buildScene: buildSceneCmd,
+    lightingMood: applyLightingMood, sky: skyCmd, setView: (v: string) => apiRef.current?.setView(v), gotoWorkspace,
+    addRig, autoSkin: autoSkinSel, walk: () => generateHumanAnim('walk'), jump: () => generateHumanAnim('jump'),
+    centerBed: centerBedSel, layFlat: layFlatSel, scaleToMm: scaleToMmSel, checkWatertight: checkWatertightSel,
+    setGradePreset, setVfx: setVfxKey, addEmitterPreset, addCurvePreset, addText: () => { void addTextObj(); }, addLightning,
+    addCamera: () => { const c = defaultCamera(); addObjects([c]); },
+    togglePilot: () => { const c = selectedRef.current?.kind === 'camera' ? selectedRef.current : projectRef.current.objects.find(o => o.kind === 'camera'); if (c) setPilotCameraId(prev => prev === c.id ? null : c.id); else toast('Add a camera first'); },
+    dropSelected: () => { const o = selectedRef.current; if (!o) return toast('Select an object first'); updateObject(o.id, { physics: { rigid: true, mass: 1, bounce: 0.45, friction: 0.3, softBody: false, velocity: [0, 0, 0] }, position: [o.position[0], Math.max(2.2, o.position[1]) + 0.01, o.position[2]] }, 'force'); },
+    toggleRigid: () => { const o = selectedRef.current; if (!o?.mesh) return toast('Select a mesh first'); updateObject(o.id, { physics: { rigid: !(o.physics?.rigid ?? false), mass: o.physics?.mass ?? 1, bounce: o.physics?.bounce ?? 0.45, friction: o.physics?.friction ?? 0.3, softBody: o.physics?.softBody ?? false, velocity: o.physics?.velocity ?? [0, 0, 0] } }, 'force'); },
+    resetSim: () => { setPhysicsResetNonce(n => n + 1); setPhysicsPlaying(false); },
+    doExport,
+  }), [extrudeAmt, insetAmt, bevelAmt]); // eslint-disable-line react-hooks/exhaustive-deps
+  const ALL_COMMANDS = [...COMMANDS, ...CATALOG];
+  const filteredCommands = ALL_COMMANDS.filter(c => !paletteQuery || (c.label + ' ' + c.hint).toLowerCase().includes(paletteQuery.toLowerCase())).slice(0, 80);
+  const viewportFilter = `saturate(${grade.saturation}%) contrast(${grade.contrast}%) hue-rotate(${grade.hue}deg) brightness(${grade.brightness}%)${vfx.glow ? ' drop-shadow(0 0 22px rgba(249,115,22,0.35))' : ''}${vfx.chroma ? ' url(#bf-chroma)' : ''}`;
   const modeHint = mode === 'object' ? (pilotCameraId ? 'Piloting camera — open Animate tab to keyframe the move' : 'Tap to select · drag gizmo to transform · 1 finger orbits')
     : mode === 'vertex' ? 'Vertex mode: drag vertices to reshape the mesh'
     : mode === 'edge' ? 'Edge mode: tap an edge to select it'
@@ -2413,6 +2793,17 @@ export default function App() {
   const canRedo = histRef.current.redo.length > 0;
   return (
     <div className={`app${settings.largeTargets ? ' large-targets' : ''}${settings.highContrast ? ' high-contrast' : ''}${settings.reduceMotion ? ' reduce-motion' : ''}${(settings.keymap ?? 'studio') === 'touch' ? ' touch-keymap' : ''}`} data-theme={settings.theme} style={{ ['--accent' as any]: settings.accentColor ?? '#f97316', ['--accent2' as any]: settings.accent2Color ?? '#ec4899', zoom: settings.uiScale ?? 1 } as any}>
+      <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden="true"><defs>
+        <filter id="bf-chroma" colorInterpolationFilters="sRGB">
+          <feColorMatrix type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="r" />
+          <feOffset in="r" dx="3" dy="0" result="ro" />
+          <feColorMatrix type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="g" />
+          <feColorMatrix type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="b" />
+          <feOffset in="b" dx="-3" dy="0" result="bo" />
+          <feBlend in="ro" in2="bo" mode="lighten" result="rb" />
+          <feBlend in="rb" in2="g" mode="lighten" />
+        </filter>
+      </defs></svg>
       <header className="topbar">
         <button className="iconbtn ghost" onClick={() => setPanelOpen(!panelOpen)} aria-label="Toggle panel"><Menu size={21} /></button>
         <div className="logo"><span className="logo-badge" aria-hidden="true"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="1.8" strokeLinejoin="round"><path d="M12 2.5 21 7.5v9L12 21.5 3 16.5v-9L12 2.5Z" fill="rgba(255,255,255,.14)"/><path d="M3 7.5 12 12l9-4.5M12 12v9.5"/></svg></span><span className="name hide-mobile">BlendForge</span></div>
@@ -2425,7 +2816,26 @@ export default function App() {
         <button className="pill" onClick={() => setWorkspace('mcp')} title="MCP bridge status"><span className={'dot' + (mcpConnected ? ' on' : '')} /><Plug size={14} /><span className="hide-mobile">MCP</span></button>
         <button className="primary hide-mobile" onClick={renderStill}><Camera size={17} />Render</button>
         <div style={{ position: 'relative' }}>
-          <button className="primary" onClick={() => setExportOpen(!exportOpen)}><Download size={17} /><span className="hide-mobile">Export</span><ChevronDown size={15} /></button>
+          <button className="iconbtn" onClick={() => { setImportOpen(!importOpen); setExportOpen(false); }} aria-label="Import" title="Import files"><Upload size={18} /></button>
+          {importOpen && <div className="exportmenu">
+            <div className="smalltxt" style={{ fontWeight: 700 }}>Import into scene</div>
+            <button onClick={() => { setImportOpen(false); openImport('model'); }}><Upload size={16} />3D model… (auto-detect)</button>
+            <button onClick={() => { setImportOpen(false); openImport('glb'); }}><Box size={16} />GLB model</button>
+            <button onClick={() => { setImportOpen(false); openImport('gltf'); }}><FileJson size={16} />glTF (.gltf)</button>
+            <button onClick={() => { setImportOpen(false); openImport('obj'); }}><Box size={16} />OBJ mesh</button>
+            <button onClick={() => { setImportOpen(false); openImport('stl'); }}><Box size={16} />STL mesh</button>
+            <button onClick={() => { setImportOpen(false); openImport('3mf'); }}><Printer size={16} />3MF (slicer)</button>
+            <button onClick={() => { setImportOpen(false); openImport('fbx'); }}><Box size={16} />FBX (ASCII/binary)</button>
+            <button onClick={() => { setImportOpen(false); openImport('project'); }}><FileJson size={16} />BlendForge project JSON</button>
+            <button onClick={() => { setImportOpen(false); openImport('texture'); }}><ImageIcon size={16} />Texture image (selected mesh)</button>
+            <button onClick={() => { setImportOpen(false); openImport('imageplane'); }}><ImageIcon size={16} />Reference image plane</button>
+            <button onClick={() => { setImportOpen(false); openImport('imageto3d'); }}><Sparkles size={16} />Image → 3D relief</button>
+            <div className="smalltxt">Tip: drag &amp; drop files straight onto the viewport.</div>
+            <button onClick={() => setImportOpen(false)}><X size={16} />Close</button>
+          </div>}
+        </div>
+        <div style={{ position: 'relative' }}>
+          <button className="primary" onClick={() => { setExportOpen(!exportOpen); setImportOpen(false); }}><Download size={17} /><span className="hide-mobile">Export</span><ChevronDown size={15} /></button>
           {exportOpen && <div className="exportmenu">
             <div className="smalltxt" style={{ fontWeight: 700 }}>Export scene</div>
             <button onClick={() => doExport('glb')}><Download size={16} />GLB — games & web</button>
@@ -2445,7 +2855,10 @@ export default function App() {
         <button className="iconbtn" onClick={() => setWorkspace('settings')} aria-label="Settings"><SettingsIcon size={20} /></button>
       </header>
       <div className="main">
-        <section className="viewport-wrap" style={{ filter: viewportFilter }}>
+        <section className="viewport-wrap" style={{ filter: viewportFilter }}
+          onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={e => { e.preventDefault(); setDragOver(false); const f = e.dataTransfer.files?.[0]; if (f) void handleImportFile(f, purposeByExt(f)); }}>
           <Viewport
             project={project} settings={settings} selectedId={selectedId} mode={mode} transformMode={transformMode}
             sculptTool={sculptTool} activeBoneId={activeBoneId} weightValue={weightValue}
@@ -2465,7 +2878,11 @@ export default function App() {
           {vfx.vignette && <div className="vignette" />}
           {vfx.grain && <div className="grain" style={{ backgroundImage: grainUrl }} />}
           {vfx.flare && <div className="flarefx" />}
+          {vfx.scanlines && <div className="scanlines" />}
+          {vfx.glitch && <><div className="glitch-slice gs1" /><div className="glitch-slice gs2" /><div className="glitch-slice gs3" /></>}
+          {vfx.letterbox && <><div className="letterbox-bar lb-top" /><div className="letterbox-bar lb-bottom" /></>}
           {recording && <div className="rec-ind"><span className="chip"><span className="dot" style={{ background: '#ef4444' }} />Recording…</span></div>}
+          {dragOver && <div className="drop-overlay">Drop to import — GLB · glTF · OBJ · STL · 3MF · FBX · project JSON · images</div>}
           <div className="vp-overlay vp-topleft">
             <span className="chip" style={{ fontWeight: 700 }}>{sel ? sel.name : 'No selection'}<span className="smalltxt mono">{sel?.mesh ? `${selStats?.verts ?? sel.mesh.vertices.length}v · ${selStats?.tris ?? 0} tris` : sel?.kind ?? ''}</span></span>
             {settings.showFps && <span className="chip mono">{stats.fps} fps · {(stats.tris / 1000).toFixed(1)}k tris · {settings.quality}</span>}
@@ -2510,7 +2927,7 @@ export default function App() {
         </section>
         <aside className={'panel' + (panelOpen ? '' : ' closed')}>
           <div className="panel-head">
-            <h2>{WORKSPACES.find(w => w.id === workspace)?.label}</h2>
+            <h2>{tLabel(workspace, WORKSPACES.find(w => w.id === workspace)?.label ?? workspace)}</h2>
             <span className="smalltxt hide-mobile">{project.objects.length} objects</span>
             <button className="iconbtn" onClick={() => setPanelOpen(false)} aria-label="Collapse panel"><ChevronDown size={19} /></button>
           </div>
@@ -2531,15 +2948,34 @@ export default function App() {
       <nav className="tabbar" aria-label="Workspaces">
         {WORKSPACES.map(w => { const Icon = w.icon; return (
           <button key={w.id} className={'tabbtn' + (workspace === w.id ? ' active' : '')} onClick={() => { setWorkspace(w.id); setPanelOpen(true); }}>
-            <Icon size={21} />{w.label}
+            <Icon size={21} />{tLabel(w.id, w.label)}
           </button>); })}
       </nav>
+      {tosOpen && (
+        <div className="modal-back" style={{ zIndex: 9999 }}>
+          <div className="modal tos-modal" role="dialog" aria-label="Terms of Service">
+            <div className="panel-head"><Scale size={19} /><h2>Terms of Service</h2><span className="pill mono">v{TOS_VERSION}</span></div>
+            <div className="modal-body tos-scroll">
+              <p>Welcome to BlendForge! Please read these terms before creating. You need to agree to use the app — everything else in BlendForge works offline on your device.</p>
+              {TOS_SECTIONS.map(sec => <div key={sec.title}><h3>{sec.title}</h3><p>{sec.body}</p></div>)}
+              {tosDeclined && <div className="card" style={{ borderColor: '#7f1d27' }}><b>BlendForge is paused.</b><div className="smalltxt">You chose not to agree, so the studio stays closed. You can review the terms again any time — your existing projects and settings on this device are untouched.</div></div>}
+            </div>
+            <div className="row" style={{ padding: 12, borderTop: '1px solid var(--border)' }}>
+              {tosDeclined ? <button className="primary" onClick={() => setTosDeclined(false)}><ScrollText size={16} />Review the terms again</button> : <>
+                <button onClick={() => setTosDeclined(true)}>I don't agree</button>
+                <button className="primary" onClick={() => { updateSettings({ tosAccepted: true, tosVersion: TOS_VERSION }); setTosOpen(false); toast('Welcome to BlendForge — happy creating!'); }}><Check size={16} />I agree — start creating</button>
+              </>}
+            </div>
+          </div>
+        </div>
+      )}
       {paletteOpen && (
         <div className="modal-back" onClick={() => setPaletteOpen(false)}>
           <div className="modal" onClick={e => e.stopPropagation()}>
             <div className="panel-head"><Search size={19} /><input autoFocus placeholder="Search commands… (add cube, export, rig, render…)" value={paletteQuery} onChange={e => setPaletteQuery(e.target.value)} style={{ flex: 1 }} /><button className="iconbtn" onClick={() => setPaletteOpen(false)}><X size={19} /></button></div>
             <div className="modal-body">
               {filteredCommands.map((c, i) => <button key={i} className="cmdrow" onClick={() => { setPaletteOpen(false); setPaletteQuery(''); c.run(); }}><span style={{ flex: 1, textAlign: 'left' }}>{c.label}</span><span className="pill">{c.hint}</span></button>)}
+              <div className="hint">{ALL_COMMANDS.length.toLocaleString()} operations available — type to search (showing first {filteredCommands.length}).</div>
               {!filteredCommands.length && <div className="hint">No commands match “{paletteQuery}”.</div>}
             </div>
           </div>
@@ -2575,7 +3011,7 @@ export default function App() {
           </div>
         </div>
       )}
-      <input ref={fileInputRef} type="file" accept="image/*,.obj,.stl,.glb,.gltf,.json" style={{ display: 'none' }} onChange={onFileChosen} />
+      <input ref={fileInputRef} type="file" accept="image/*,.obj,.stl,.glb,.gltf,.fbx,.3mf,.json" style={{ display: 'none' }} onChange={onFileChosen} />
       {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
     </div>
   );

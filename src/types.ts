@@ -72,6 +72,10 @@ export interface Settings {
   brushRadius: number; brushStrength: number; sculptSymmetryX: boolean; sculptSymmetryY: boolean; sculptSymmetryZ: boolean;
   accentColor: string; accent2Color: string; uiScale: number; undoLimit: number; keymap: 'studio' | 'touch';
   proportionalEditing: boolean; proportionalRadius: number; selectTool: 'tap' | 'box';
+  tosAccepted?: boolean; tosVersion?: number;
+  language?: 'en' | 'es' | 'fr' | 'de' | 'ja';
+  localOnly?: boolean; telemetry?: boolean;
+  profileName?: string; profileHandle?: string; profileColor?: string; profileBio?: string; profileCreatedAt?: string;
 }
 export const uid = (p = 'o') => p + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-3);
 export const defaultMaterial = (color = '#8b93a7'): BFMaterial => ({
@@ -102,6 +106,8 @@ export const DEFAULT_SETTINGS: Settings = {
   snapEnabled: false, snapStep: 0.25, mcpEnabled: false, mcpUrl: 'http://localhost:8787', mcpToken: '',
   aiEndpoint: '', aiModel: 'gpt-4o-mini', cloudRenderEndpoint: '', brushRadius: 0.9, brushStrength: 0.5, sculptSymmetryX: false, sculptSymmetryY: false, sculptSymmetryZ: false,
   accentColor: '#f97316', accent2Color: '#ec4899', uiScale: 1, undoLimit: 40, keymap: 'studio', proportionalEditing: false, proportionalRadius: 1.2, selectTool: 'tap',
+  tosAccepted: false, tosVersion: 1, language: 'en', localOnly: false, telemetry: false,
+  profileName: 'Creator', profileHandle: '@creator', profileColor: '#f97316', profileBio: '', profileCreatedAt: '',
 };
 export function emptyProject(name = 'Untitled'): BFProject {
   return {
