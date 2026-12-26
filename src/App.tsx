@@ -258,6 +258,7 @@ export default function App() {
   const [tosDeclined, setTosDeclined] = useState(false);
   const [pipeText, setPipeText] = useState(PIPE_SAMPLES['Flange plate']);
   const [pipeLog, setPipeLog] = useState<string[]>([]);
+  const pipeFileRef = useRef<HTMLInputElement>(null);
 
   const selected: BFObject | undefined = project.objects.find(o => o.id === selectedId);
   const selectedRef = useRef(selected); selectedRef.current = selected;
@@ -1334,6 +1335,11 @@ export default function App() {
         <div className="hint">Declarative modelling: chain primitives and ops with <span className="mono">|</span>, target faces by meaning (top, sides, rim…), and guard results with <span className="mono">assert</span> contracts. Names starting with <span className="mono">_</span> are helpers/cutters and are not added. If any assert fails, the whole run rolls back.</div>
         <textarea value={pipeText} onChange={e => setPipeText(e.target.value)} rows={11} style={{ fontFamily: 'monospace', fontSize: 12, lineHeight: 1.5 }} spellCheck={false} aria-label="ForgePipe script" />
         <button className="primary" onClick={() => runPipeSource(pipeText)}><Play size={16} />Run script → scene</button>
+        <div className="row">
+          <button className="small" onClick={() => { const b = new Blob([pipeText], { type: 'text/plain' }); const url = URL.createObjectURL(b); const a = document.createElement('a'); a.href = url; a.download = 'blendforge-script.pipe'; a.click(); URL.revokeObjectURL(url); }}>Download .pipe</button>
+          <button className="small" onClick={() => pipeFileRef.current?.click()}>Open script…</button>
+          <input ref={pipeFileRef} type="file" accept=".pipe,.txt,text/plain" style={{ display: 'none' }} aria-hidden tabIndex={-1} onChange={async e => { const f = e.target.files?.[0]; if (f) { setPipeText(await f.text()); setPipeLog([`Loaded "${f.name}" — press Run to build it.`]); } e.target.value = ''; }} />
+        </div>
         <label>Sample scripts</label>
         <div className="row">{Object.keys(PIPE_SAMPLES).map(n => <button key={n} className="small" onClick={() => setPipeText(PIPE_SAMPLES[n])}>{n}</button>)}</div>
         {pipeLog.length > 0 && <div className="card" style={{ fontFamily: 'monospace', fontSize: 11.5, lineHeight: 1.6, maxHeight: 230, overflowY: 'auto' }}>
@@ -1345,6 +1351,7 @@ export default function App() {
           box(w,h,d) · sphere(r) · cyl(r,h) · cone(r,h)<br />
           rod(x1,y1,z1,x2,y2,z2,r)<br />
           | move(x,y,z) · lift(dy) · rot(x,y,z) · scale(s)<br />
+          | twist(deg[,axis]) · mirror(x|y|z) — copy reflected across the axis=0 plane<br />
           | subdiv(n) · decimate(f) · smooth(p,a) · repair()<br />
           | shell(t) · inflate(a) · flatten(band)<br />
           | bevel(sel,a) · extrude(sel,a) · inset(sel,a) · spin(sel,deg,steps)<br />
@@ -2775,6 +2782,8 @@ export default function App() {
     { label: 'ForgePipe: run Flange sample', hint: 'Script', run: () => runPipeSource(PIPE_SAMPLES['Flange plate']) },
     { label: 'ForgePipe: run Gear sample', hint: 'Script', run: () => runPipeSource(PIPE_SAMPLES['Gear']) },
     { label: 'ForgePipe: run Pipe frame sample', hint: 'Script', run: () => runPipeSource(PIPE_SAMPLES['Pipe frame']) },
+    { label: 'ForgePipe: run Rocket sample', hint: 'Script', run: () => runPipeSource(PIPE_SAMPLES['Rocket']) },
+    { label: 'ForgePipe: run Twisted tower sample', hint: 'Script', run: () => runPipeSource(PIPE_SAMPLES['Twisted tower']) },
   ];
   const CATALOG = useMemo(() => buildCatalog({
     mats: MAT_PRESETS, prims: PRIMITIVES.slice(0, 9), assetKeys: Object.keys(ASSET_BUILDERS),

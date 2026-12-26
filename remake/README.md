@@ -32,14 +32,13 @@ packaged as an installable Android app via Capacitor.
 **Our equivalent (original):** **ForgePipe**, written from scratch in
 TypeScript on BlendForge's own mesh kernel.
 - Engine: [`../src/forgepipe.ts`](../src/forgepipe.ts) (parser + evaluator:
-  primitives `box/sphere/cyl/cone/rod`, transforms, `subdiv/decimate/smooth/
+  primitives `box/sphere/cyl/cone/rod`, transforms (incl. `twist`/`mirror`), `subdiv/decimate/smooth/
   repair/shell/inflate/flatten`, selector ops `bevel/extrude/inset/spin` with
   `top/bottom/sides/vertical/horizontal/front/back/left/right/rim/all`,
   booleans `union/cut/intersect`, `merge`, `pattern_linear/pattern_radial`,
   `mat(...)`, transactional `assert volume/size_*/tris/verts/watertight/
   grounded`)
-- UI: BlendForge's **Pipe Script** workspace (18th tab) — editor, 5 sample
-  scripts, run-to-scene, colour-coded assert log, language card
+- UI: BlendForge's **Pipe Script** workspace (18th tab) — editor, 10 sample scripts, run-to-scene, colour-coded assert log, language card
 - AI access: command-palette samples + the existing BlendForge MCP bridge
   (`mcp-server/`) remains the way external AI drives the live scene
 
