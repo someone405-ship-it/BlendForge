@@ -2,7 +2,7 @@
   "name": "blendforge-desktop",
   "version": "1.4.0",
   "private": true,
-  "description": "BlendForge desktop app (Windows) — original Electron shell around the BlendForge web build.",
+  "description": "BlendForge desktop app (Windows) \u2014 original Electron shell around the BlendForge web build.",
   "main": "main.js",
   "scripts": {
     "prepare:web": "npm --prefix .. run build && node copy-dist.js",
@@ -12,16 +12,26 @@
   },
   "devDependencies": {
     "electron": "^31.3.0",
-    "electron-builder": "^24.13.3"
+    "electron-builder": "^26.0.12"
   },
   "build": {
     "appId": "com.blendforge.app",
     "productName": "BlendForge",
     "asar": false,
-    "files": ["main.js", "serve.js", "dist/**", "package.json"],
-    "directories": { "output": "release" },
+    "files": [
+      "main.js",
+      "serve.js",
+      "dist/**",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release"
+    },
     "win": {
-      "target": ["nsis", "portable"],
+      "target": [
+        "nsis",
+        "portable"
+      ],
       "artifactName": "${productName}-${version}-${target}.${ext}"
     },
     "nsis": {

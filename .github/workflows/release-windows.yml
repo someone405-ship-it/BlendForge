@@ -45,7 +45,9 @@ jobs:
           npx electron-builder --win --publish never 2>&1 | Tee-Object -FilePath ..\builder.log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
-            Get-Content ..\builder.log -Tail 30 | ForEach-Object { Write-Host "::error::$($_)" }
+            $raw = Get-Content ..\builder.log -Tail 80 -Raw
+            $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($raw))
+            Write-Host "::error::BUILDERLOG_B64 $b64"
             exit $code
           }
       - name: Publish EXE assets to the Release
