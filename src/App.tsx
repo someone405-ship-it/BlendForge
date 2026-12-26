@@ -8,7 +8,7 @@ import {
   MessageSquare, FolderOpen, Folder, Tag, Clock, History, ChevronDown, ChevronUp, Move, RotateCw, Maximize2,
   Crosshair, Magnet, Grid3x3, Circle, SquareDashed, Swords, Armchair, Lamp, Snowflake, Waves, Flame, Droplets,
   Info, Keyboard, Smartphone, Zap, Aperture, Scan, Check, TriangleAlert, FileJson, Share2, Timer, Repeat,
-  Accessibility, Contrast, WandSparkles, House, Landmark, Dumbbell, Hand, PenTool, Ruler, Cuboid, Type as TypeIcon, Spline, Footprints, Scissors, User, Scale, ScrollText, ShieldCheck, Languages, FileText,
+  Accessibility, Contrast, WandSparkles, House, Landmark, Dumbbell, Hand, PenTool, Ruler, Cuboid, Type as TypeIcon, Spline, Footprints, Scissors, Terminal, User, Scale, ScrollText, ShieldCheck, Languages, FileText,
 } from 'lucide-react';
 import Viewport, { type ViewportApi, type EditSelection } from './components/Viewport';
 import type { BFObject, BFProject, MeshData, Settings, Vec3, Modifiers } from './types';
@@ -27,6 +27,7 @@ import {
 import { buildFromPrompt, buildSceneFromPrompt, paletteFromPrompt, voxelizeImage, localAssistant } from './ai';
 import { downloadBlob, downloadText, exportSTL, exportOBJ, exportGLB, exportFBX, export3MF, parseOBJ, parseSTL, parseGLB, exportEngineZip, buildRobloxExport, parse3MF } from './exporters';
 import { buildCatalog } from './catalog';
+import { executePipe, PIPE_SAMPLES } from './forgepipe';
 import { autoSkin, boneWorldPos } from './skin';
 
 const clone = <T,>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
@@ -82,7 +83,7 @@ const WORKSPACES = [
   { id: 'annotate', label: 'Annotate', icon: PenTool }, { id: 'vfx', label: 'VFX', icon: Sparkles },
   { id: 'print', label: '3D Print', icon: Printer }, { id: 'game', label: 'Game', icon: Gamepad2 },
   { id: 'project', label: 'Projects', icon: FolderOpen }, { id: 'ai', label: 'AI Studio', icon: Brain },
-  { id: 'mcp', label: 'MCP · AI', icon: Plug }, { id: 'settings', label: 'Settings', icon: SettingsIcon },
+  { id: 'mcp', label: 'MCP · AI', icon: Plug }, { id: 'pipe', label: 'Pipe Script', icon: Terminal }, { id: 'settings', label: 'Settings', icon: SettingsIcon },
   { id: 'help', label: 'Help', icon: Info },
 ] as const;
 type WorkspaceId = typeof WORKSPACES[number]['id'];
@@ -255,6 +256,8 @@ export default function App() {
   const [dragOver, setDragOver] = useState(false);
   const [tosOpen, setTosOpen] = useState(() => !(settings.tosAccepted && settings.tosVersion === TOS_VERSION));
   const [tosDeclined, setTosDeclined] = useState(false);
+  const [pipeText, setPipeText] = useState(PIPE_SAMPLES['Flange plate']);
+  const [pipeLog, setPipeLog] = useState<string[]>([]);
 
   const selected: BFObject | undefined = project.objects.find(o => o.id === selectedId);
   const selectedRef = useRef(selected); selectedRef.current = selected;
@@ -1308,6 +1311,55 @@ export default function App() {
   };
   const setGradePreset = (name: string) => { const g = GRADE_PRESETS[name]; if (!g) return; setGrade(g); toast(name + ' grade applied'); };
   const setVfxKey = (k: string, v: boolean) => setVfx(s2 => ({ ...s2, [k]: v } as any));
+  const runPipeSource = (src: string) => {
+    try {
+      const res = executePipe(src);
+      const wanted = res.shown ?? res.parts.filter(pp => !pp.name.startsWith('_')).map(pp => pp.name);
+      const objs = res.parts.filter(pp => wanted.includes(pp.name)).map(pp => makeObject({
+        name: 'Pipe: ' + pp.name, kind: 'mesh', mesh: pp.mesh,
+        material: { ...defaultMaterial(pp.color ?? '#f97316'), metallic: pp.metallic ?? 0.15, roughness: pp.roughness ?? 0.5 },
+      }));
+      if (!objs.length) { setPipeLog([...res.log, '✗ Script produced no visible parts (all names start with _?)']); return; }
+      addObjects(objs);
+      setPipeLog([...res.log, `✓ Added ${objs.length} editable object(s): ${objs.map(o => o.name).join(', ')}`]);
+      toast('ForgePipe: ' + objs.length + ' object(s) added to the scene');
+    } catch (e: any) {
+      setPipeLog([`✗ ${e?.message ?? e}`, 'Nothing was added — fix the script and run again.']);
+      toast('Pipe script failed — see the log');
+    }
+  };
+  const panelPipe = () => (
+    <>
+      <Section title="ForgePipe script" icon={Terminal}>
+        <div className="hint">Declarative modelling: chain primitives and ops with <span className="mono">|</span>, target faces by meaning (top, sides, rim…), and guard results with <span className="mono">assert</span> contracts. Names starting with <span className="mono">_</span> are helpers/cutters and are not added. If any assert fails, the whole run rolls back.</div>
+        <textarea value={pipeText} onChange={e => setPipeText(e.target.value)} rows={11} style={{ fontFamily: 'monospace', fontSize: 12, lineHeight: 1.5 }} spellCheck={false} aria-label="ForgePipe script" />
+        <button className="primary" onClick={() => runPipeSource(pipeText)}><Play size={16} />Run script → scene</button>
+        <label>Sample scripts</label>
+        <div className="row">{Object.keys(PIPE_SAMPLES).map(n => <button key={n} className="small" onClick={() => setPipeText(PIPE_SAMPLES[n])}>{n}</button>)}</div>
+        {pipeLog.length > 0 && <div className="card" style={{ fontFamily: 'monospace', fontSize: 11.5, lineHeight: 1.6, maxHeight: 230, overflowY: 'auto' }}>
+          {pipeLog.map((l, i) => <div key={i} style={{ color: l.startsWith('✗') ? '#fca5a5' : l.startsWith('assert') || l.startsWith('✓') ? '#86efac' : 'inherit' }}>{l}</div>)}
+        </div>}
+      </Section>
+      <Section title="Language card" icon={ScrollText}>
+        <div className="card smalltxt" style={{ lineHeight: 1.75, fontFamily: 'monospace', fontSize: 11.5 }}>
+          box(w,h,d) · sphere(r) · cyl(r,h) · cone(r,h)<br />
+          rod(x1,y1,z1,x2,y2,z2,r)<br />
+          | move(x,y,z) · lift(dy) · rot(x,y,z) · scale(s)<br />
+          | subdiv(n) · decimate(f) · smooth(p,a) · repair()<br />
+          | shell(t) · inflate(a) · flatten(band)<br />
+          | bevel(sel,a) · extrude(sel,a) · inset(sel,a) · spin(sel,deg,steps)<br />
+          selectors: top · bottom · sides · vertical · horizontal · front · back · left · right · rim · all<br />
+          | union(p) · cut(p) · intersect(p) · merge(p)<br />
+          | pattern_linear(n,dx,dy,dz) · pattern_radial(n,axis)<br />
+          | mat("#hex" | steel/gold/copper/plastic/neon/wood/clay)<br />
+          assert volume(p) &gt; 1 · size_x/y/z(p) · tris(p) · verts(p)<br />
+          assert watertight(p) · grounded(p)<br />
+          show(part) · log("…") · comments start with #
+        </div>
+        <div className="hint">Outputs land in the scene as ordinary editable objects — keep modelling after running a script.</div>
+      </Section>
+    </>
+  );
   const panelModel = () => (
     <>
       <Section title="Selected object" icon={Crosshair}>
@@ -2669,6 +2721,7 @@ export default function App() {
       case 'project': return panelProject();
       case 'ai': return panelAI();
       case 'mcp': return panelMCP();
+      case 'pipe': return panelPipe();
       case 'settings': return panelSettings();
       case 'help': return panelHelp();
       default: return panelModel();
@@ -2718,6 +2771,10 @@ export default function App() {
     { label: 'Duplicate selected', hint: 'Edit', run: () => { if (selectedIdRef.current) duplicateSubtree(selectedIdRef.current); } },
     { label: 'New blank project', hint: 'Projects', run: () => loadProject(emptyProject('Untitled'), 'blank project') },
     { label: 'Load island sample', hint: 'Projects', run: () => loadProject(islandProject(), 'island') },
+    { label: 'Open Pipe Script workspace', hint: 'Script', run: () => gotoWorkspace('pipe') },
+    { label: 'ForgePipe: run Flange sample', hint: 'Script', run: () => runPipeSource(PIPE_SAMPLES['Flange plate']) },
+    { label: 'ForgePipe: run Gear sample', hint: 'Script', run: () => runPipeSource(PIPE_SAMPLES['Gear']) },
+    { label: 'ForgePipe: run Pipe frame sample', hint: 'Script', run: () => runPipeSource(PIPE_SAMPLES['Pipe frame']) },
   ];
   const CATALOG = useMemo(() => buildCatalog({
     mats: MAT_PRESETS, prims: PRIMITIVES.slice(0, 9), assetKeys: Object.keys(ASSET_BUILDERS),
