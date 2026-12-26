@@ -60,20 +60,40 @@ jobs:
             fi
           done
 
-      - name: Verify the patched payload
+      - name: "verify: python compiles"
         run: |
           set -euo pipefail
           cd work/payload
+          python3 --version
           python3 -m py_compile bridge.py launch_studio_mcp.py app.py
-          python3 - <<'EOF'
-          import json, pathlib
-          json.loads(pathlib.Path("zeroscript-extension/manifest.json").read_text())
-          print("manifest.json OK")
-          EOF
-          for f in $(find zeroscript-extension -name '*.js'); do node --check "$f"; done
-          echo "extension JS parses"
-          node zeroscript-extension/test-parser.js | tail -3
-          node zeroscript-extension/test-chatgpt.js | tail -3
+          echo "python OK"
+
+      - name: "verify: manifest.json is valid"
+        run: |
+          set -euo pipefail
+          cd work/payload
+          python3 -c "import json,pathlib; d=json.loads(pathlib.Path('zeroscript-extension/manifest.json').read_text()); print('manifest OK', d['version'], d.get('minimum_chrome_version'))"
+
+      - name: "verify: extension JS parses"
+        run: |
+          set -euo pipefail
+          cd work/payload
+          node --version
+          n=0
+          while IFS= read -r f; do
+            node --check "$f" || { echo "PARSE FAILURE: $f"; exit 1; }
+            n=$((n+1))
+          done < <(find zeroscript-extension -name '*.js')
+          echo "checked $n JS files"
+
+      - name: "verify: bundled test suites"
+        run: |
+          set -euo pipefail
+          cd work/payload
+          node zeroscript-extension/test-parser.js > /tmp/parser.log 2>&1 || { tail -20 /tmp/parser.log; exit 1; }
+          echo "parser suite: $(grep -c '^PASS' /tmp/parser.log) pass, $(grep -ci 'fail' /tmp/parser.log || true) fail"
+          node zeroscript-extension/test-chatgpt.js > /tmp/chatgpt.log 2>&1 || { tail -20 /tmp/chatgpt.log; exit 1; }
+          echo "chatgpt suite: $(grep -c '^PASS' /tmp/chatgpt.log) pass"
 
       - name: Repack (only the patched entries are rewritten)
         run: |
