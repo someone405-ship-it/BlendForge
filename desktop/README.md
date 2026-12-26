@@ -26,7 +26,7 @@ npm run dist:win      # electron-builder --win
 ```
 
 Output in `desktop/release/`:
-- `BlendForge-<version>-nsis.exe` — installer (per-user, desktop + Start Menu shortcuts)
+- `BlendForge-<version>-setup.exe` — installer (per-user, desktop + Start Menu shortcuts)
 - `BlendForge-<version>-portable.exe` — single-file portable build, no install
 
 ## Release automation
