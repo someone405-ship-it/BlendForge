@@ -1,0 +1,121 @@
+name: Build fixed ZeroScript 2.3.1
+
+# Rebuilds the REAL v2.3.1 Windows package (the ~22 MB release asset, vendored in
+# vendor/ZeroScript-Windows-Update-2.3.1.zip) with the fixes in
+# zeroscript-2.3.1-patch/ applied, then publishes it so it can be downloaded:
+#   * as a GitHub Release asset (direct download link, no login needed), and
+#   * as a workflow artifact.
+#
+# Only the patched files are replaced inside the inner update zip; every other
+# byte (ZeroScript.exe, assets, skills, modules) stays exactly as shipped.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+    paths:
+      - "zeroscript-2.3.1-patch/**"
+      - ".github/workflows/zeroscript-fixed-build.yml"
+
+permissions:
+  contents: write
+
+env:
+  BASE_ZIP: vendor/ZeroScript-Windows-Update-2.3.1.zip
+  PATCH_DIR: zeroscript-2.3.1-patch
+  OUT_NAME: ZeroScript-2.3.1-Fixed-Windows.zip
+  REL_TAG: zeroscript-2.3.1-fixed
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Unpack the official package
+        run: |
+          set -euo pipefail
+          mkdir -p work/payload
+          cp "$BASE_ZIP" work/base.zip
+          (cd work && unzip -q base.zip -d outer)
+          ls -l work/outer
+          test -f work/outer/ZeroScript.exe
+          cp work/outer/ZeroScript-Windows-Update.zip work/inner.zip
+          (cd work/payload && unzip -q ../inner.zip)
+          echo "payload files: $(find work/payload -type f | wc -l)"
+
+      - name: Apply the fixes
+        run: |
+          set -euo pipefail
+          (cd "$PATCH_DIR" && find . -type f -print0) | while IFS= read -r -d '' f; do
+            rel="${f#./}"
+            if [ -e "work/payload/$rel" ]; then
+              cp "$PATCH_DIR/$rel" "work/payload/$rel"
+              echo "replaced $rel"
+            else
+              cp "$PATCH_DIR/$rel" "work/payload/$rel"
+              echo "added    $rel"
+            fi
+          done
+
+      - name: Verify the patched payload
+        run: |
+          set -euo pipefail
+          cd work/payload
+          python3 -m py_compile bridge.py launch_studio_mcp.py app.py
+          python3 - <<'EOF'
+          import json, pathlib
+          json.loads(pathlib.Path("zeroscript-extension/manifest.json").read_text())
+          print("manifest.json OK")
+          EOF
+          for f in $(find zeroscript-extension -name '*.js'); do node --check "$f"; done
+          echo "extension JS parses"
+          node zeroscript-extension/test-parser.js | tail -3
+          node zeroscript-extension/test-chatgpt.js | tail -3
+
+      - name: Repack (only the patched entries are rewritten)
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          mapfile -t files < <(cd "$PATCH_DIR" && find . -type f | sed 's#^\./##')
+          printf 'patching: %s\n' "${files[@]}"
+          # Update a COPY of the original inner zip, so every untouched entry is
+          # carried over byte for byte (zip copies existing entries as-is).
+          cp work/inner.zip work/inner_new.zip
+          (cd work/payload && zip -X -q ../inner_new.zip "${files[@]}")
+          mv work/outer/ZeroScript-Windows-Update.zip work/outer/ZeroScript-Windows-Update.zip.orig
+          mv work/inner_new.zip work/outer/ZeroScript-Windows-Update.zip
+          (cd work/outer && zip -X -q "$GITHUB_WORKSPACE/$OUT_NAME" ZeroScript.exe ZeroScript-Windows-Update.zip)
+          ls -lh "$OUT_NAME"
+          sha256sum "$OUT_NAME"
+          unzip -l "$OUT_NAME"
+          unzip -p "$OUT_NAME" ZeroScript-Windows-Update.zip > /tmp/check-inner.zip
+          echo "--- patched entries inside the delivered package ---"
+          unzip -l /tmp/check-inner.zip | grep -E "bridge\.py|FIXES\.md|core/(main|parser)\.js|extension/manifest\.json"
+          echo "--- payload file count (expect 1515: the original 1514 + FIXES.md) ---"
+          unzip -l /tmp/check-inner.zip | tail -2
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZeroScript-2.3.1-Fixed-Windows
+          path: ZeroScript-2.3.1-Fixed-Windows.zip
+          if-no-files-found: error
+
+      - name: Publish to a Release (direct download link)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$REL_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release exists - replacing the asset"
+            gh release upload "$REL_TAG" "$OUT_NAME" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$REL_TAG" "$OUT_NAME" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "ZeroScript 2.3.1 — fixed Windows build" \
+              --notes "Full official 2.3.1 Windows package (ZeroScript.exe + ZeroScript-Windows-Update.zip) with the fixes listed in FIXES.md applied. Extract, run ZeroScript.exe. Only bridge.py, the extension's core/parser.js, core/main.js and manifest.json were changed."
+          fi
+          gh release view "$REL_TAG" --repo "$GITHUB_REPOSITORY" --json url,assets --jq '{url, assets: [.assets[].name]}'
