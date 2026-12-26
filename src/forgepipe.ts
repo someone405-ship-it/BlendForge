@@ -7,7 +7,7 @@ import type { MeshData, Vec3 } from './types';
 import {
   boxMesh, sphereMesh, cylinderMesh, cloneMesh, combineMeshes, transformMesh, tubeBetween,
   subdivideMesh, decimateMesh, relaxMesh, weldMesh, fillHoles, solidifyMesh,
-  extrudeFace, insetFace, bevelFace, spinFaces, booleanMesh, vertexNormals, meshStats,
+  extrudeFace, insetFace, bevelFace, extrudeFaces, insetFaces, bevelFaces, spinFaces, booleanMesh, vertexNormals, meshStats,
 } from './mesh';
 
 export interface PipePart { name: string; mesh: MeshData; color?: string; metallic?: number; roughness?: number }
@@ -97,11 +97,9 @@ function selectorMatches(mesh: MeshData, f: number[], selRaw: string): boolean {
   const n0 = faceNormal(mesh, f);
   const c = faceCentroid(mesh, f);
   const bb = bboxOf(mesh);
-  // Some source primitives wind top/bottom quads inward; orient the normal
-  // away from the bbox centre so selectors behave consistently everywhere.
-  const centre = new THREE.Vector3((bb.min[0] + bb.max[0]) / 2, (bb.min[1] + bb.max[1]) / 2, (bb.min[2] + bb.max[2]) / 2);
-  const outward = new THREE.Vector3(c[0], c[1], c[2]).sub(centre);
-  const n = outward.lengthSq() > 1e-9 && n0.dot(outward) < 0 ? n0.clone().negate() : n0;
+  // Primitive and imported meshes now have consistent winding. Do not flip a
+  // normal based on the bounding-box centre: that breaks concave/cut faces.
+  const n = n0;
   const tol = 0.04;
   switch (sel) {
     case 'top': return n.y > 0.7 && Math.abs(c[1] - bb.max[1]) < Math.max(tol, bb.size[1] * 0.06);
@@ -119,26 +117,22 @@ function selectorMatches(mesh: MeshData, f: number[], selRaw: string): boolean {
     default: return false;
   }
 }
-function applyToFaces(mesh: MeshData, sel: string, op: (m: MeshData, face: number) => MeshData, lineNo: number): MeshData {
-  const targets: Vec3[] = [];
-  mesh.faces.forEach(f => { if (selectorMatches(mesh, f, sel)) targets.push(faceCentroid(mesh, f)); });
+function applyToFaces(
+  mesh: MeshData,
+  sel: string,
+  op: (m: MeshData, face: number) => MeshData,
+  lineNo: number,
+  batchOp?: (m: MeshData, faces: number[]) => MeshData,
+): MeshData {
+  const targets: number[] = [];
+  mesh.faces.forEach((f, fi) => { if (selectorMatches(mesh, f, sel)) targets.push(fi); });
   if (!targets.length) throw new Error(`Line ${lineNo}: selector "${sel}" matched no faces`);
+  if (batchOp) return batchOp(mesh, targets);
   let cur = mesh;
-  const remaining = [...targets];
-  let guard = 0;
-  while (remaining.length && guard++ < 512) {
-    let best = -1; let bestD = Infinity; let bestT = -1;
-    cur.faces.forEach((f, fi) => {
-      const c = faceCentroid(cur, f);
-      remaining.forEach((t, ti) => {
-        const d = Math.hypot(c[0] - t[0], c[1] - t[1], c[2] - t[2]);
-        if (d < bestD) { bestD = d; best = fi; bestT = ti; }
-      });
-    });
-    if (best < 0 || bestD > 0.12) break;
-    remaining.splice(bestT, 1);
-    cur = op(cur, best);
-  }
+  // Face replacement/append operations preserve all lower indices. Editing in
+  // descending order therefore avoids stale centroid matching and index
+  // invalidation without dropping any selected faces.
+  targets.sort((a, b) => b - a).forEach(fi => { if (cur.faces[fi]) cur = op(cur, fi); });
   return cur;
 }
 function xform(mesh: MeshData, pos: Vec3, rotDeg: Vec3, scl: Vec3): MeshData {
@@ -276,19 +270,19 @@ function applyOp(part: PartState, seg: string, env: Map<string, PartState>, line
     case 'merge': return { ...part, mesh: combineMeshes([{ mesh }, { mesh: need(ident(a[0], lineNo, 'part')) }]) };
     case 'bevel': {
       const sel = ident(a[0], lineNo, 'selector'); const amt = num(a[1], lineNo, 'amount');
-      return { ...part, mesh: applyToFaces(mesh, sel, (m, f) => bevelFace(m, f, amt), lineNo) };
+      return { ...part, mesh: applyToFaces(mesh, sel, (m, f) => bevelFace(m, f, amt), lineNo, (m, faces) => bevelFaces(m, faces, amt)) };
     }
     case 'extrude': {
       const sel = ident(a[0], lineNo, 'selector'); const amt = num(a[1], lineNo, 'amount');
-      return { ...part, mesh: applyToFaces(mesh, sel, (m, f) => extrudeFace(m, f, amt), lineNo) };
+      return { ...part, mesh: applyToFaces(mesh, sel, (m, f) => extrudeFace(m, f, amt), lineNo, (m, faces) => extrudeFaces(m, faces, amt)) };
     }
     case 'inset': {
       const sel = ident(a[0], lineNo, 'selector'); const amt = num(a[1], lineNo, 'amount');
-      return { ...part, mesh: applyToFaces(mesh, sel, (m, f) => insetFace(m, f, amt), lineNo) };
+      return { ...part, mesh: applyToFaces(mesh, sel, (m, f) => insetFace(m, f, amt), lineNo, (m, faces) => insetFaces(m, faces, amt)) };
     }
     case 'spin': {
       const sel = ident(a[0], lineNo, 'selector'); const deg = num(a[1], lineNo, 'degrees'); const steps = Math.round(num(a[2] ?? 12, lineNo, 'steps'));
-      return { ...part, mesh: applyToFaces(mesh, sel, (m, f) => { const c = faceCentroid(m, m.faces[f]); return spinFaces(m, [f], [0, 0, 1], c, deg, steps); }, lineNo) };
+      return { ...part, mesh: applyToFaces(mesh, sel, (m, f) => { const c = faceCentroid(m, m.faces[f]); return spinFaces(m, [f], [0, 0, 1], c, deg, steps, true); }, lineNo) };
     }
     case 'mat': {
       const v = ident(a[0], lineNo, 'material');

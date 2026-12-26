@@ -46,13 +46,25 @@ function hashSig(s: string): string { let h = 0; for (let i = 0; i < s.length; i
 function meshSig(o: BFObject, effectiveMods: any, forEdit: boolean): string {
   if (!o.mesh) return 'none';
   const m = o.mesh;
-  const sample = `${m.vertices.length}|${m.faces.length}|${m.vertices[0] ?? ''}|${m.vertices[m.vertices.length - 1] ?? ''}|${JSON.stringify(effectiveMods)}|${o.smoothShading}|${o.useVertexColors}|${forEdit}`;
-  let skinPart = '';
-  if (o.skin) { const ws = o.skin.weights; skinPart = Object.keys(ws).map(k => k + ':' + (ws[k][0]?.toFixed(3)) + ':' + ws[k].reduce((a, b) => a + b, 0).toFixed(2) + ':' + ws[k].length).join(','); }
-  // vertex positions matter for sculpt preview handled separately; include a cheap checksum of all verts when small
-  let posHash = 0;
-  if (m.vertices.length < 6000) { for (const v of m.vertices) posHash = (posHash * 31 + (v[0] * 1000 | 0) + (v[1] * 17 | 0) + (v[2] * 131 | 0)) | 0; }
-  return hashSig(sample + skinPart + posHash);
+  // Hash the actual topology and attributes, not just counts and the first/last
+  // vertex. Large sculpted meshes must invalidate their geometry too.
+  let h = 2166136261;
+  const mix = (value: number | string | boolean) => {
+    if (typeof value === 'number') { h = Math.imul(h ^ (Math.round(value * 1000000) | 0), 16777619); return; }
+    const text = String(value);
+    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  };
+  mix(JSON.stringify(effectiveMods)); mix(o.smoothShading); mix(o.useVertexColors); mix(forEdit);
+  mix(m.vertices.length); mix(m.faces.length);
+  m.vertices.forEach(v => v.forEach(mix));
+  m.faces.forEach(f => { mix(f.length); f.forEach(mix); });
+  m.faceUVs?.forEach(f => f.forEach(uv => uv.forEach(mix)));
+  m.colors?.forEach(c => c.forEach(mix));
+  if (o.skin) {
+    Object.keys(o.skin.weights).sort().forEach(k => { mix(k); o.skin!.weights[k].forEach(mix); });
+    Object.keys(o.skin.bindInverse).sort().forEach(k => { mix(k); o.skin!.bindInverse[k].forEach(mix); });
+  }
+  return hashSig(`${h >>> 0}|${m.vertices.length}|${m.faces.length}`);
 }
 
 export default function Viewport(props: Props) {
@@ -86,6 +98,13 @@ export default function Viewport(props: Props) {
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true; controls.dampingFactor = 0.12; controls.target.set(0, 0.8, 0);
     controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+    // OrbitControls has no invert-pinch flag. Wrap its dolly primitives so the
+    // setting changes zoom direction instead of merely toggling zoomToCursor.
+    const dollyIn = (controls as any)._dollyIn?.bind(controls), dollyOut = (controls as any)._dollyOut?.bind(controls);
+    if (dollyIn && dollyOut) {
+      (controls as any)._dollyIn = (scale: number) => latest.current.settings.invertPinch ? dollyOut(scale) : dollyIn(scale);
+      (controls as any)._dollyOut = (scale: number) => latest.current.settings.invertPinch ? dollyIn(scale) : dollyOut(scale);
+    }
     const tc = new TransformControls(camera, renderer.domElement);
     tc.setSize(0.85); scene.add(tc.getHelper());
     const grid = new THREE.GridHelper(40, 40, 0x3a4356, 0x1a2029); grid.position.y = -0.001; scene.add(grid);
@@ -272,10 +291,11 @@ export default function Viewport(props: Props) {
           const obj3 = objMap.current.get(sel.id)!;
           if (obj3) {
             const picked: number[] = [];
+            const bounds = dom.getBoundingClientRect();
             sel.mesh!.vertices.forEach((v, i) => {
               const w = obj3.localToWorld(new THREE.Vector3(v[0], v[1], v[2])).project(camera);
-              const sx = (w.x * 0.5 + 0.5) * innerWidth, sy = (-w.y * 0.5 + 0.5) * innerHeight;
-              if (sx >= Math.min(startX, ev.clientX) && sx <= Math.max(startX, ev.clientX) && sy >= Math.min(startY, ev.clientY) && sy <= Math.max(startY, ev.clientY) && w.z < 1) picked.push(i);
+              const sx = bounds.left + (w.x * 0.5 + 0.5) * bounds.width, sy = bounds.top + (-w.y * 0.5 + 0.5) * bounds.height;
+              if (sx >= Math.min(startX, ev.clientX) && sx <= Math.max(startX, ev.clientX) && sy >= Math.min(startY, ev.clientY) && sy <= Math.max(startY, ev.clientY) && w.z >= -1 && w.z <= 1) picked.push(i);
             });
             if (picked.length) P.onEditSelection({ vertices: picked, face: null, edge: null });
           }
@@ -414,12 +434,17 @@ export default function Viewport(props: Props) {
       rebuildGeom(obj3, drag.base, P.project.objects.find(o => o.id === drag.id)!, true);
       void scaleAvg;
     };
-    const neighborsCache = new Map<string, number[][]>();
+    const neighborsCache = new WeakMap<MeshData, { faces: MeshData['faces']; all: number[][] }>();
     const neighborsOf = (mesh: MeshData, idx: number): number[] => {
-      const key = mesh.vertices.length + '_' + mesh.faces.length;
-      let all = neighborsCache.get(key);
-      if (!all) { all = mesh.vertices.map(() => [] as number[]); const sets = mesh.vertices.map(() => new Set<number>()); mesh.faces.forEach(f => f.forEach((a, i) => { const b = f[(i + 1) % f.length]; sets[a].add(b); sets[b].add(a); })); all = sets.map(s => [...s]); neighborsCache.set(key, all); }
-      return all[idx] ?? [];
+      let cached = neighborsCache.get(mesh);
+      // Topology, rather than counts, defines adjacency. A new face array must
+      // invalidate the cache even when the vertex/face counts are unchanged.
+      if (!cached || cached.faces !== mesh.faces) {
+        const sets = mesh.vertices.map(() => new Set<number>());
+        mesh.faces.forEach(f => f.forEach((a, i) => { const b = f[(i + 1) % f.length]; if (!sets[a] || !sets[b]) return; sets[a].add(b); sets[b].add(a); }));
+        cached = { faces: mesh.faces, all: sets.map(s => [...s]) }; neighborsCache.set(mesh, cached);
+      }
+      return cached.all[idx] ?? [];
     };
     const applySculpt = (hit: any, e: PointerEvent, _first = false) => { sculptAt(hit.point, (e as any).pressure ?? 0); };
     const onMove = (e: PointerEvent) => {
@@ -430,9 +455,13 @@ export default function Viewport(props: Props) {
         if (!ray.ray.intersectPlane(drag.plane, pt)) return;
         const deltaWorld = pt.clone().sub(drag.startPoint);
         const obj3 = drag.obj3 as THREE.Object3D;
-        const invQ = obj3.getWorldQuaternion(new THREE.Quaternion()).invert();
-        const deltaLocal = deltaWorld.clone().applyQuaternion(invQ);
-        const sc = obj3.getWorldScale(new THREE.Vector3()); deltaLocal.x /= sc.x; deltaLocal.y /= sc.y; deltaLocal.z /= sc.z;
+        // Vertex coordinates are in the object's local mesh space. Transform
+        // the world delta through the parent (not through the object's own
+        // rotation/scale), otherwise rotated or scaled objects drag incorrectly.
+        const parent = obj3.parent;
+        if (parent) parent.updateWorldMatrix(true, false);
+        const parentInverse = (parent?.matrixWorld ?? new THREE.Matrix4()).clone().invert();
+        const deltaLocal = deltaWorld.clone().applyMatrix4(parentInverse).sub(new THREE.Vector3().setFromMatrixPosition(parentInverse));
         const snap = P.settings.snapEnabled ? P.settings.snapStep : 0;
         const snapped: Vec3 = [snap ? Math.round(deltaLocal.x / snap) * snap : deltaLocal.x, snap ? Math.round(deltaLocal.y / snap) * snap : deltaLocal.y, snap ? Math.round(deltaLocal.z / snap) * snap : deltaLocal.z];
         const mesh = cloneMesh({ vertices: drag.startLocalVerts, faces: (P.project.objects.find(o => o.id === drag.id)!.mesh!.faces), faceUVs: P.project.objects.find(o => o.id === drag.id)!.mesh!.faceUVs, colors: P.project.objects.find(o => o.id === drag.id)!.mesh!.colors });
@@ -763,9 +792,9 @@ export default function Viewport(props: Props) {
     const T = threeRef.current; if (!T) return;
     const P = props; const { scene, root, renderer, camera, controls, tc, grid } = T;
     grid.visible = P.settings.showGrid; (grid as any).scale?.setScalar?.(P.settings.gridSize / 40);
-    controls.enablePan = P.settings.twoFingerPan || true;
+    controls.enablePan = P.settings.twoFingerPan;
     controls.touches = { ONE: P.settings.oneFingerOrbit ? THREE.TOUCH.ROTATE : null, TWO: P.settings.twoFingerPan ? THREE.TOUCH.DOLLY_PAN : THREE.TOUCH.DOLLY_ROTATE } as any;
-    if (P.settings.invertPinch) (controls as any).zoomToCursor = false;
+    (controls as any).zoomToCursor = false;
     tc.setSize(P.settings.gizmoSize);
     // quality pixel ratio (auto handled in loop)
     if (P.settings.quality === 'low') renderer.setPixelRatio(1);
@@ -812,6 +841,11 @@ export default function Viewport(props: Props) {
     particlesRef.current.forEach((_r, id) => { if (!liveIds.has(id)) particlesRef.current.delete(id); });
     // two-pass create/update
     const byId = new Map(P.project.objects.map(o => [o.id, o]));
+    const createsCycle = (id: string, parentId?: string) => {
+      const seen = new Set<string>(); let cur = parentId;
+      while (cur) { if (cur === id || seen.has(cur)) return true; seen.add(cur); cur = byId.get(cur)?.parentId; }
+      return false;
+    };
     const desired = new Set<string>();
     // Pass 1: ensure Object3D exists with right type
     for (const o of P.project.objects) {
@@ -836,7 +870,7 @@ export default function Viewport(props: Props) {
     // Pass 2: hierarchy + transforms
     for (const o of P.project.objects) {
       const obj3 = objMap.current.get(o.id)!;
-      const parentObj = o.parentId && objMap.current.has(o.parentId) ? objMap.current.get(o.parentId)! : root;
+      const parentObj = o.parentId && objMap.current.has(o.parentId) && !createsCycle(o.id, o.parentId) ? objMap.current.get(o.parentId)! : root;
       if (obj3.parent !== parentObj) parentObj.add(obj3);
       if (o.kind !== 'note') {
         obj3.position.set(...o.position);
@@ -942,16 +976,25 @@ export default function Viewport(props: Props) {
   function ensureMaterial(meshNode: THREE.Mesh, o: BFObject, P: Props): THREE.MeshStandardMaterial {
     const m = o.material;
     let existing = meshNode.material as THREE.MeshStandardMaterial;
-    const needsNew = !existing || existing.type !== 'MeshStandardMaterial' || (existing as any).__bfId !== o.id;
+    const needsNew = !existing?.isMeshStandardMaterial || (existing as any).__bfId !== o.id;
     if (needsNew) { existing = new THREE.MeshStandardMaterial(); (existing as any).__bfId = o.id; meshNode.material = existing; }
     const isPaintTarget = P.mode === 'paint' && P.selectedId === o.id;
+    const textureCache = (threeRef.current.__textureCache ??= new Map<string, THREE.Texture>());
+    const cachedTexture = (key: string, make: () => THREE.Texture) => {
+      let texture = textureCache.get(key);
+      if (!texture) { texture = make(); textureCache.set(key, texture); }
+      return texture;
+    };
     let map: THREE.Texture | null = null;
     if (isPaintTarget) {
       const h = threeRef.current.__handlers; const store = h.getPaintStore(o); map = store.texture;
-    } else if (m.textureKind === 'custom' && m.textureDataUrl) map = customTextureFromDataUrl(m.textureDataUrl);
-    else if (m.textureKind === 'image' && m.textureDataUrl) map = customTextureFromDataUrl(m.textureDataUrl);
-    else if (m.textureKind !== 'none') map = proceduralTexture(m.textureKind, Math.max(1, Math.round(m.textureScale || 1)));
-    const key = `${m.color}|${m.metallic}|${m.roughness}|${m.emission}|${m.emissionIntensity}|${m.opacity}|${m.textureKind}|${m.textureScale}|${m.bumpScale}|${o.useVertexColors}|${o.modifiers?.wireframe}|${m.envMapIntensity}|${isPaintTarget}`;
+    } else if ((m.textureKind === 'custom' || m.textureKind === 'image') && m.textureDataUrl) {
+      map = cachedTexture(`custom:${m.textureDataUrl}`, () => customTextureFromDataUrl(m.textureDataUrl!));
+    } else if (m.textureKind !== 'none') {
+      const scale = Math.max(1, Math.round(m.textureScale || 1));
+      map = cachedTexture(`procedural:${m.textureKind}:${scale}`, () => proceduralTexture(m.textureKind, scale));
+    }
+    const key = `${m.color}|${m.metallic}|${m.roughness}|${m.emission}|${m.emissionIntensity}|${m.opacity}|${m.textureKind}|${m.textureScale}|${m.bumpScale}|${o.useVertexColors}|${o.modifiers?.wireframe}|${m.envMapIntensity}|${(m as any).clearcoat ?? 0}|${o.doubleSide ? 1 : 0}|${isPaintTarget}`;
     if ((existing as any).__matKey !== key) {
       (existing as any).__matKey = key;
       existing.color.set(m.color);
@@ -963,6 +1006,7 @@ export default function Viewport(props: Props) {
       existing.wireframe = !!o.modifiers?.wireframe;
       existing.envMapIntensity = m.envMapIntensity * P.project.world.envIntensity * 2;
     if (((m as any).clearcoat ?? 0) > 0 && (existing as any).isMeshPhysicalMaterial) { (existing as any).clearcoat = (m as any).clearcoat; (existing as any).clearcoatRoughness = 0.25; }
+    else if (((m as any).clearcoat ?? 0) <= 0 && (existing as any).isMeshPhysicalMaterial) { (existing as any).clearcoat = 0; }
     else if (((m as any).clearcoat ?? 0) > 0) {
       const phys = new THREE.MeshPhysicalMaterial(existing as any);
       phys.clearcoat = (m as any).clearcoat; phys.clearcoatRoughness = 0.25;
@@ -1213,14 +1257,12 @@ export default function Viewport(props: Props) {
   function makeApi(T: any, renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, controls: OrbitControls, P: Props): ViewportApi {
     return {
       snapshot: (pass?: string, cameraId?: string | null) => {
+        const root = T.root as THREE.Group;
+        const restoreCam = { pos: camera.position.clone(), quat: camera.quaternion.clone(), fov: camera.fov, target: controls.target.clone() };
+        const saved: { mesh: THREE.Mesh; mat: any }[] = [];
+        const prevBg = scene.background, prevFog = scene.fog;
         try {
-          const root = T.root as THREE.Group;
-          let restoreCam: { pos: THREE.Vector3; quat: THREE.Quaternion; fov: number } | null = null;
-          if (cameraId) {
-            frameCameraObject(cameraId, camera);
-            restoreCam = null;
-          }
-          const saved: { mesh: THREE.Mesh; mat: any }[] = [];
+          if (cameraId) frameCameraObject(cameraId, camera);
           if (pass && pass !== 'beauty') {
             root.traverse((n: any) => {
               if (n.isMesh && n.geometry) {
@@ -1230,22 +1272,22 @@ export default function Viewport(props: Props) {
                 else if (pass === 'wireframe') { const m = (n.material as THREE.Material)?.clone?.() ?? n.material; (m as any).wireframe = true; (m as any).color?.set?.(0xf97316); n.material = m; }
               }
             });
-            const prevBg = scene.background; const prevFog = scene.fog;
             if (pass === 'depth' || pass === 'normal') { scene.background = new THREE.Color(0x000000); scene.fog = null; }
             renderer.render(scene, camera);
-            const url = renderer.domElement.toDataURL('image/png');
-            saved.forEach(s => { s.mesh.material = s.mat; });
-            scene.background = prevBg; scene.fog = prevFog;
-            const rf1 = (T as any).renderFrame as (() => void) | undefined;
-            if (rf1) rf1(); else renderer.render(scene, camera);
-            return url;
+            return renderer.domElement.toDataURL('image/png');
           }
-          const rf2 = (T as any).renderFrame as (() => void) | undefined;
-          if (rf2) rf2(); else renderer.render(scene, camera);
-          const url = renderer.domElement.toDataURL('image/png');
-          if (restoreCam) { camera.position.copy(restoreCam.pos); camera.quaternion.copy(restoreCam.quat); camera.fov = restoreCam.fov; camera.updateProjectionMatrix(); renderer.render(scene, camera); }
-          return url;
+          const renderFrame = (T as any).renderFrame as (() => void) | undefined;
+          if (renderFrame) renderFrame(); else renderer.render(scene, camera);
+          return renderer.domElement.toDataURL('image/png');
         } catch { return null; }
+        finally {
+          saved.forEach(s => { s.mesh.material = s.mat; });
+          scene.background = prevBg; scene.fog = prevFog;
+          camera.position.copy(restoreCam.pos); camera.quaternion.copy(restoreCam.quat); camera.fov = restoreCam.fov;
+          controls.target.copy(restoreCam.target); camera.updateProjectionMatrix(); controls.update();
+          const renderFrame = (T as any).renderFrame as (() => void) | undefined;
+          if (renderFrame) renderFrame(); else renderer.render(scene, camera);
+        }
       },
       getTransforms: () => {
         const out: Record<string, any> = {};
@@ -1256,8 +1298,20 @@ export default function Viewport(props: Props) {
       setView: (v: string) => setView(v, camera, controls),
       bakePhysics: () => bakePhysicsLocal(),
       resetSim: () => {
-        rigidRef.current.forEach(st => { st.vel.set(0, 0, 0); st.angVel.set(0, 0, 0); });
-        clothRef.current.forEach(sim => { sim.pos = sim.initial.map(x => x.clone()); sim.prev = sim.initial.map(x => x.clone()); });
+        const current = latest.current;
+        rigidRef.current.forEach((st, id) => {
+          const o3 = objMap.current.get(id), init = simInitialRef.current.get(id);
+          if (o3 && init) {
+            o3.position.set(...init.position); o3.rotation.set(D2R(init.rotation[0]), D2R(init.rotation[1]), D2R(init.rotation[2])); o3.scale.set(...init.scale);
+            current.onTransform(id, { position: [...init.position], rotation: [...init.rotation], scale: [...init.scale] });
+          }
+          st.vel.set(0, 0, 0); st.angVel.set(0, 0, 0);
+        });
+        clothRef.current.forEach((sim, id) => {
+          sim.pos = sim.initial.map(x => x.clone()); sim.prev = sim.initial.map(x => x.clone());
+          const o = current.project.objects.find(x => x.id === id);
+          if (o?.mesh) current.onMeshCommit(id, { ...o.mesh, vertices: sim.initial.map(v => [v.x, v.y, v.z] as Vec3) });
+        });
       },
       clearPaint: (id: string) => {
         const store = paintStore.current.get(id);

@@ -17,7 +17,7 @@ import {
   primitiveMesh, boxMesh, sphereMesh, cylinderMesh, planeMesh, combineMeshes, meshFromTRS, cloneMesh,
   subdivideMesh, extrudeFace, insetFace, bevelFace, bridgeFaces, deleteElement, mergeVertices, weldMesh,
   removeLoose, separateLoose, decimateMesh, relaxMesh, flipNormals, meshStats, assignBoxUVs, terrainMesh,
-  terrainHeightAt, worldMatrixOf, tubeBetween, booleanMesh, fillHoles, spinFaces, curveToMesh, textToMesh, transformMesh, geometryToMeshData,
+  terrainHeightAt, worldMatrixOf, tubeBetween, booleanMesh, fillHoles, spinFaces, curveToMesh, textToMesh, transformMesh, geometryToMeshData, applyModifiersForDisplay,
 } from './mesh';
 import {
   ASSET_BUILDERS, chairObjects, treeObjects, roundTreeObjects, rockObjects, houseObjects, robotObjects,
@@ -146,6 +146,13 @@ function worldBakedMesh(o: BFObject, objects: BFObject[]): MeshData {
   while (cur && !guard.has(cur.id)) { guard.add(cur.id); chain.unshift(cur); cur = cur.parentId ? byId.get(cur.parentId) : undefined; }
   for (const c of chain) mesh = meshFromTRS(mesh, c.position, c.rotation, c.scale);
   return mesh;
+}
+function matrixToTRS(matrix: THREE.Matrix4): { position: Vec3; rotation: Vec3; scale: Vec3 } {
+  const position = new THREE.Vector3().setFromMatrixPosition(matrix);
+  const quaternion = new THREE.Quaternion().setFromRotationMatrix(matrix);
+  const euler = new THREE.Euler().setFromQuaternion(quaternion, 'XYZ');
+  const scale = new THREE.Vector3().setFromMatrixScale(matrix);
+  return { position: [position.x, position.y, position.z], rotation: [THREE.MathUtils.radToDeg(euler.x), THREE.MathUtils.radToDeg(euler.y), THREE.MathUtils.radToDeg(euler.z)], scale: [scale.x, scale.y, scale.z] };
 }
 function descendantsOf(objects: BFObject[], id: string): string[] {
   const out: string[] = [id]; let grew = true;
@@ -326,8 +333,10 @@ export default function App() {
     ids.forEach(x => idMap.set(x, uid('o')));
     const copies = objs.filter(o => ids.includes(o.id)).map(o => {
       const c = clone(o); c.id = idMap.get(o.id)!; c.name = o.name + ' copy';
-      c.parentId = o.parentId && idMap.has(o.parentId) ? idMap.get(o.parentId) : (ids.includes(o.id) && o.parentId && !idMap.has(o.parentId) ? o.parentId : o.parentId);
-      if (!o.parentId) c.position = [o.position[0] + 0.35, o.position[1], o.position[2] + 0.35];
+      c.parentId = o.parentId && idMap.has(o.parentId) ? idMap.get(o.parentId) : o.parentId;
+      // Offset the duplicated root even when it has an external parent;
+      // otherwise a duplicated child appears exactly on top of the original.
+      if (o.id === id) c.position = [o.position[0] + 0.35, o.position[1], o.position[2] + 0.35];
       if (c.skin) { const w: any = {}; Object.keys(c.skin.weights).forEach(k => { w[idMap.get(k) ?? k] = c.skin!.weights[k]; }); c.skin.weights = w; const b: any = {}; Object.keys(c.skin.bindInverse).forEach(k => { b[idMap.get(k) ?? k] = c.skin.bindInverse[k]; }); c.skin.bindInverse = b; }
       return c;
     });
@@ -483,7 +492,7 @@ export default function App() {
       case 'build_from_prompt': { const r = buildFromPrompt(a.prompt ?? 'easter egg'); addObjects(r.objects); break; }
       case 'set_keyframe': {
         const o = byIdOrName(a.id ?? a.objectId ?? a.name) ?? selectedRef.current; if (!o) break;
-        const kf = { id: uid('k'), frame: a.frame ?? projectRef.current.currentFrame, objectId: o.id, position: a.position ?? o.position, rotation: a.rotation ?? o.rotation, scale: a.scale ?? o.scale, channels: a.channels ?? ['location', 'rotation', 'scale'] };
+        const kf = { id: uid('k'), frame: a.frame ?? projectRef.current.currentFrame, objectId: o.id, position: a.position ?? o.position, rotation: a.rotation ?? o.rotation, scale: a.scale ?? o.scale, channels: a.channels ?? ['location', 'rotation', 'scale'], interp: a.interp ?? 'linear' };
         updateProject(p => { p.keyframes = [...p.keyframes.filter(k => !(k.objectId === kf.objectId && k.frame === kf.frame)), kf]; return p; }, 'force');
         break;
       }
@@ -535,9 +544,8 @@ export default function App() {
   // ---------- derived ----------
   const selStats = useMemo(() => selected?.mesh ? meshStats(applyDisplayForStats(selected)) : null, [selected, project]);
   function applyDisplayForStats(o: BFObject) {
-    try { const { applyModifiersForDisplay } = requireMeshMods(); return applyModifiersForDisplay(o.mesh!, o.modifiers); } catch { return o.mesh!; }
+    try { return applyModifiersForDisplay(o.mesh!, o.modifiers); } catch { return o.mesh!; }
   }
-  function requireMeshMods() { return { applyModifiersForDisplay: (m: MeshData, mods?: Modifiers) => { let out = m; if (mods?.subdiv) out = subdivideMesh(out, Math.min(2, mods.subdivLevels || 1)); return out; } }; }
   const totalTris = useMemo(() => project.objects.reduce((s, o) => s + (o.mesh ? meshStats(o.mesh).tris : 0), 0), [project]);
   const storageInfo = useMemo(() => {
     let bytes = 0; const keys = Object.keys(localStorage);
@@ -819,8 +827,9 @@ export default function App() {
         const meshes = await parse3MF(buf);
         if (!meshes.length) throw new Error('Empty 3MF');
         const unit = (meshes[0] as any).__unit as string | undefined;
-        const o = makeObject({ name: file.name.replace(/\.[^.]+$/, '') || 'Model3MF', kind: 'mesh', mesh: meshes[0], material: defaultMaterial('#a8b0bd') });
-        addObjects([o]); toast('3MF imported' + (unit ? ' (units: ' + unit + ')' : '') + ' — scale in the Model tab if needed');
+        const baseName = file.name.replace(/\.[^.]+$/, '') || 'Model3MF';
+        const imported = meshes.map((mesh, i) => makeObject({ name: meshes.length > 1 ? `${baseName} ${i + 1}` : baseName, kind: 'mesh', mesh, material: defaultMaterial('#a8b0bd') }));
+        addObjects(imported); toast('3MF imported' + (unit ? ' (units: ' + unit + ')' : '') + ' — scale in the Model tab if needed');
         return;
       }
     } catch (err: any) { toast('Import failed: ' + (err?.message ?? err)); }
@@ -832,7 +841,7 @@ export default function App() {
     const sel = selectedRef.current;
     switch (a.type) {
       case 'clearScene': updateProject(p => { p.objects = []; p.keyframes = []; return p; }, 'force'); setSelectedId(null); break;
-      case 'addPrimitive': addPrimitive(a.kind); break;
+      case 'addPrimitive': addPrimitive(a.kind, a.color); break;
       case 'addObjects': addObjects(a.objects); break;
       case 'setColor': if (sel) updateObject(sel.id, { material: { ...sel.material, color: a.color } }, 'force'); else toast('Select an object first, then ask me to colour it'); break;
       case 'setMaterial': if (sel) updateObject(sel.id, { material: { ...sel.material, metallic: a.metallic ?? sel.material.metallic, roughness: a.roughness ?? sel.material.roughness } }, 'force'); else toast('Select an object first'); break;
@@ -1204,13 +1213,29 @@ export default function App() {
     if (frags[0]) setSelectedId(frags[0].id);
     toast('Separated into ' + frags.length + ' objects');
   };
-  const bakeTransformSel = () => {
-    const o = selectedRef.current; if (!o?.mesh) { toast('Select a mesh first'); return; }
-    const M = new THREE.Matrix4().compose(new THREE.Vector3(...o.position), new THREE.Quaternion().setFromEuler(new THREE.Euler(THREE.MathUtils.degToRad(o.rotation[0]), THREE.MathUtils.degToRad(o.rotation[1]), THREE.MathUtils.degToRad(o.rotation[2]))), new THREE.Vector3(...o.scale));
-    const baked = transformMesh(o.mesh, M);
-    updateProject(pr => { const t = pr.objects.find(x => x.id === o.id); if (t) { t.mesh = baked; t.position = [0, 0, 0]; t.rotation = [0, 0, 0]; t.scale = [1, 1, 1]; } return pr; }, 'force');
-    toast('Object transform baked into mesh (object reset to origin)');
+  const bakeTransformPreservingHierarchy = (id: string) => {
+    const o = projectRef.current.objects.find(x => x.id === id);
+    if (!o?.mesh) { toast('Select a mesh first'); return; }
+    const local = new THREE.Matrix4().compose(new THREE.Vector3(...o.position), new THREE.Quaternion().setFromEuler(new THREE.Euler(THREE.MathUtils.degToRad(o.rotation[0]), THREE.MathUtils.degToRad(o.rotation[1]), THREE.MathUtils.degToRad(o.rotation[2]))), new THREE.Vector3(...o.scale));
+    const baked = transformMesh(o.mesh, local);
+    const childPatches = new Map<string, ReturnType<typeof matrixToTRS>>();
+    projectRef.current.objects.filter(x => x.parentId === id).forEach(child => {
+      const childLocal = new THREE.Matrix4().compose(new THREE.Vector3(...child.position), new THREE.Quaternion().setFromEuler(new THREE.Euler(THREE.MathUtils.degToRad(child.rotation[0]), THREE.MathUtils.degToRad(child.rotation[1]), THREE.MathUtils.degToRad(child.rotation[2]))), new THREE.Vector3(...child.scale));
+      // The parent's new local transform is identity. Pre-multiplying each
+      // direct child's old local matrix by the baked matrix preserves every
+      // descendant's world transform, including grandchildren.
+      childPatches.set(child.id, matrixToTRS(local.clone().multiply(childLocal)));
+    });
+    updateProject(pr => {
+      pr.objects = pr.objects.map(x => {
+        if (x.id === id) return { ...x, mesh: baked, position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] };
+        const patch = childPatches.get(x.id); return patch ? { ...x, ...patch } : x;
+      });
+      return pr;
+    }, 'force');
+    toast('Transform baked; world placement preserved');
   };
+  const bakeTransformSel = () => bakeTransformPreservingHierarchy(selectedRef.current?.id ?? '');
   const toggleDoubleSide = () => { const o = selectedRef.current; if (!o) return toast('Select an object first'); updateObject(o.id, { doubleSide: !o.doubleSide }, 'force'); };
   const toggleSmoothSel = () => { const o = selectedRef.current; if (!o) return toast('Select an object first'); updateObject(o.id, { smoothShading: !o.smoothShading }, 'force'); };
   const toggleWireSel = () => { const o = selectedRef.current; if (!o?.mesh) return toast('Select a mesh first'); updateObject(o.id, { modifiers: { ...(o.modifiers ?? ({} as any)), wireframe: !o.modifiers?.wireframe } as any }, 'force'); };
@@ -1218,7 +1243,7 @@ export default function App() {
   const nudgeSel = (dx: number, dy: number, dz: number) => { const o = selectedRef.current; if (!o) return toast('Select an object first'); updateObject(o.id, { position: [o.position[0] + dx, o.position[1] + dy, o.position[2] + dz] as Vec3 }); };
   const rotateYSel = (deg: number) => { const o = selectedRef.current; if (!o) return toast('Select an object first'); updateObject(o.id, { rotation: [o.rotation[0], o.rotation[1] + deg, o.rotation[2]] as Vec3 }); };
   const scaleSelBy = (f: number) => { const o = selectedRef.current; if (!o) return toast('Select an object first'); updateObject(o.id, { scale: [o.scale[0] * f, o.scale[1] * f, o.scale[2] * f] as Vec3 }); };
-  const resetTransformSel = () => { const o = selectedRef.current; if (!o) return toast('Select an object first'); updateObject(o.id, { position: [0, 0.6, 0], rotation: [0, 0, 0], scale: [1, 1, 1] }, 'force'); toast('Transform reset'); };
+  const resetTransformSel = () => { const o = selectedRef.current; if (!o) return toast('Select an object first'); updateObject(o.id, { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] }, 'force'); toast('Transform reset'); };
   const insertAssetByKey = (key: string) => { const objs = (ASSET_BUILDERS as any)[key]?.([0, 0, 0]); if (objs?.length) { addObjects(objs); toast(key.replace(/Objects$/, '') + ' inserted'); } };
   const buildPromptCmd = (prompt: string) => { const r = buildFromPrompt(prompt); addObjects(r.objects); toast(r.notes || 'Built: ' + prompt); };
   const buildSceneCmd = (prompt: string) => { const r = buildSceneFromPrompt(prompt); addObjects(r.objects, false); toast(r.notes || 'Scene built: ' + prompt); };
@@ -1233,10 +1258,16 @@ export default function App() {
   };
   const centerBedSel = () => {
     const o = selectedRef.current; if (!o?.mesh) { toast('Select a mesh first'); return; }
-    const vs = o.mesh.vertices;
-    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
-    vs.forEach(v => v.forEach((x, i) => { const w = x * o.scale[i]; min[i] = Math.min(min[i], w); max[i] = Math.max(max[i], w); }));
-    updateObject(o.id, { position: [o.position[0] - (min[0] + max[0]) / 2, o.position[1] - min[1], o.position[2] - (min[2] + max[2]) / 2] as Vec3 }, 'force');
+    const objects = projectRef.current.objects;
+    const worldMesh = transformMesh(applyModifiersForDisplay(o.mesh, o.modifiers), worldMatrixOf(objects, o.id));
+    const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
+    worldMesh.vertices.forEach(v => v.forEach((x, i) => { min[i] = Math.min(min[i], x); max[i] = Math.max(max[i], x); }));
+    if (!worldMesh.vertices.length || !min.every(Number.isFinite)) return toast('Mesh has no vertices to center');
+    const parentWorld = o.parentId ? worldMatrixOf(objects, o.parentId) : new THREE.Matrix4();
+    const parentInverse = parentWorld.clone().invert();
+    const worldDelta = new THREE.Vector3(-(min[0] + max[0]) / 2, -min[1], -(min[2] + max[2]) / 2);
+    const localDelta = worldDelta.applyMatrix4(parentInverse).sub(new THREE.Vector3().setFromMatrixPosition(parentInverse));
+    updateObject(o.id, { position: [o.position[0] + localDelta.x, o.position[1] + localDelta.y, o.position[2] + localDelta.z] }, 'force');
     toast('Centered on the print bed');
   };
   const layFlatSel = () => { const o = selectedRef.current; if (!o) return toast('Select an object first'); updateObject(o.id, { rotation: [90, o.rotation[1], o.rotation[2]] as Vec3 }, 'force'); };
@@ -1566,7 +1597,7 @@ export default function App() {
         </Section>
         <Section title="Object operations" icon={Box}>
           <div className="row">
-            <button onClick={() => { const baked = worldBakedMesh(sel, projectRef.current.objects); applyMeshOp(sel.id, () => baked, 'Transform applied/baked into mesh (origin reset)'); updateObject(sel.id, { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] }, 'force'); }}>Apply transform</button>
+            <button onClick={() => bakeTransformPreservingHierarchy(sel.id)}>Apply transform</button>
             <button onClick={() => updateObject(sel.id, { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] }, 'force')}>Reset transform</button>
           </div>
           <button onClick={() => {

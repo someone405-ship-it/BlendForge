@@ -1,9 +1,18 @@
+import { defaultMaterial, uid } from './types';
 import type { BFObject, Vec3 } from './types';
 import { ASSET_BUILDERS } from './presets';
 import { boxMesh, combineMeshes, meshFromTRS, cylinderMesh } from './mesh';
 import type { MeshData } from './types';
 
 export interface PromptBuildResult { objects: BFObject[]; notes: string; }
+
+function nightLight(): BFObject {
+  return {
+    id: uid('o'), name: 'Night fill light', kind: 'light', position: [2, 3, 2], rotation: [-35, 25, 0], scale: [1, 1, 1],
+    material: defaultMaterial('#ffd7a0'), visible: true, locked: false, smoothShading: false,
+    light: { type: 'point', color: '#ffd7a0', intensity: 18, angle: 0.6, distance: 12, shadow: true, size: 1 },
+  };
+}
 
 export function buildFromPrompt(promptRaw: string, style: 'lowpoly' | 'smooth' | 'blocky' = 'lowpoly'): PromptBuildResult {
   const p = ' ' + promptRaw.toLowerCase() + ' ';
@@ -30,10 +39,7 @@ export function buildFromPrompt(promptRaw: string, style: 'lowpoly' | 'smooth' |
   if (has('forest', 'trees', 'garden', 'park')) {
     objs.push(...ASSET_BUILDERS.PineTree(at(-3.4, -1.5)), ...ASSET_BUILDERS.RoundTree(at(3.2, -2)), ...ASSET_BUILDERS.PineTree(at(2.6, 2.4)));
   }
-  if (has('night', 'dark', 'evening')) {
-    objs.push({ ...({} as any) });
-    objs.pop();
-  }
+  if (has('night', 'dark', 'evening')) objs.push(nightLight());
   if (!matched) {
     // Deterministic procedural sculpture from prompt hash: stacked editable primitives.
     let h = 0; for (const c of promptRaw) h = (h * 31 + c.charCodeAt(0)) >>> 0;
@@ -92,7 +98,7 @@ export function buildSceneFromPrompt(promptRaw: string): PromptBuildResult {
     notes.push('Winter scene with snowman and pines.');
   }
   if (has('sunset', 'golden hour')) notes.push('Tip: Lighting tab ▸ Sky preset “Sunset” + warm sun light matches golden hour.');
-  if (has('night', 'dark')) notes.push('Tip: Lighting tab ▸ Sky preset “Night”, then add a point light as a lamp glow.');
+  if (has('night', 'dark')) { notes.push('Added a warm night fill light and a Night sky preset tip.'); if (out.length) out.push(nightLight()); }
   if (!out.length) {
     const r = buildFromPrompt(promptRaw);
     return { objects: r.objects, notes: r.notes + ' ' + notes.join(' ') };
@@ -100,7 +106,7 @@ export function buildSceneFromPrompt(promptRaw: string): PromptBuildResult {
   return { objects: out, notes: notes.join(' ') || 'Scene built from your description as editable objects.' };
 }
 
-export function paletteFromPrompt(promptRaw: string): { color: string; metallic: number; roughness: number; textureKind: any; textureDataUrl?: string; note: string } {
+export function paletteFromPrompt(promptRaw: string): { color: string; metallic: number; roughness: number; textureKind: any; textureDataUrl?: string; emission?: string; emissionIntensity?: number; opacity?: number; note: string } {
   const p = promptRaw.toLowerCase();
   const has = (...w: string[]) => w.some(x => p.includes(x));
   if (has('gold', 'golden', 'brass')) return { color: '#d4af37', metallic: 1, roughness: 0.28, textureKind: 'noise', note: 'Polished gold (full metalness, slight roughness variation).' };
@@ -112,7 +118,7 @@ export function paletteFromPrompt(promptRaw: string): { color: string; metallic:
   if (has('leather')) return { color: '#6d3b22', metallic: 0, roughness: 0.55, textureKind: 'noise', note: 'Leather brown with fine grain.' };
   if (has('glass', 'crystal', 'transparent')) return { color: '#bfe9ff', metallic: 0.1, roughness: 0.08, textureKind: 'none', note: 'Glass — set Opacity below 1 in the material editor for transparency.' };
   if (has('grass', 'moss', 'nature', 'leaf', 'green')) return { color: '#3e9b4f', metallic: 0, roughness: 0.95, textureKind: 'noise', note: 'Nature green with organic noise.' };
-  if (has('lava', 'fire', 'magma')) return { color: '#ea580c', metallic: 0.1, roughness: 0.6, textureKind: 'noise', note: 'Lava orange — add emission for a molten glow.' };
+  if (has('lava', 'fire', 'magma')) return { color: '#ea580c', metallic: 0.1, roughness: 0.6, textureKind: 'noise', emission: '#7c2d12', emissionIntensity: 0.7, note: 'Lava orange with a molten emission glow.' };
   if (has('ice', 'frozen', 'snow')) return { color: '#e0f2fe', metallic: 0.05, roughness: 0.3, textureKind: 'noise', note: 'Ice/frost pale blue.' };
   if (has('checker', 'racing')) return { color: '#ffffff', metallic: 0, roughness: 0.6, textureKind: 'checker', note: 'Checkerboard texture.' };
   if (has('stripes', 'striped')) return { color: '#ffffff', metallic: 0, roughness: 0.7, textureKind: 'stripes', note: 'Striped texture.' };
@@ -158,9 +164,18 @@ export function localAssistant(promptRaw: string, sceneNames: string[]): { reply
   if (has('delete all', 'clear scene', 'empty scene')) return { reply: 'Clearing the scene — use Undo if that was a mistake.', action: { type: 'clearScene' } };
   if (has('add', 'create', 'make', 'spawn', 'build') || has('cube', 'sphere', 'house', 'chair', 'tree', 'robot', 'car')) {
     const kindWord = pick(['cube', 'sphere', 'cylinder', 'cone', 'torus', 'plane', 'icosahedron'], p);
-    if (kindWord) return { reply: `Added a ${kindWord}${sceneNames.length ? ' (scene now has ' + (sceneNames.length + 1) + ' objects)' : ''}. Drag it with the gizmo or type numbers in the Model tab.`, action: { type: 'addPrimitive', kind: kindWord === 'icosahedron' ? 'icosahedron' : kindWord } };
-    const build = buildFromPrompt(promptRaw);
-    return { reply: build.notes, action: { type: 'addObjects', objects: build.objects } };
+    const hasKnownBuild = has('house', 'chair', 'tree', 'robot', 'car', 'rocket', 'building', 'snowman', 'lamp', 'mountain', 'sword');
+    // Do not swallow material requests such as “make it shiny” as a generic
+    // procedural build. A explicit primitive/subject still creates an object.
+    if (kindWord || (hasKnownBuild && has('add', 'create', 'make', 'spawn', 'build'))) {
+      if (kindWord) {
+        const colour = pick(['red', 'blue', 'green', 'orange', 'purple', 'pink', 'yellow', 'black', 'white', 'gold', 'teal'], p);
+        const colours: Record<string, string> = { red: '#dc2626', blue: '#2563eb', green: '#16a34a', orange: '#f97316', purple: '#9333ea', pink: '#ec4899', yellow: '#eab308', black: '#171717', white: '#f8fafc', gold: '#d4af37', teal: '#0d9488' };
+        return { reply: `Added a ${colour ? colour + ' ' : ''}${kindWord}${sceneNames.length ? ' (scene now has ' + (sceneNames.length + 1) + ' objects)' : ''}. Drag it with the gizmo or type numbers in the Model tab.`, action: { type: 'addPrimitive', kind: kindWord, color: colour ? colours[colour] : undefined } };
+      }
+      const build = buildFromPrompt(promptRaw);
+      return { reply: build.notes, action: { type: 'addObjects', objects: build.objects } };
+    }
   }
   if (has('red', 'blue', 'green', 'orange', 'purple', 'pink', 'yellow', 'black', 'white', 'gold', 'teal')) {
     const colors: Record<string, string> = { red: '#dc2626', blue: '#2563eb', green: '#16a34a', orange: '#f97316', purple: '#9333ea', pink: '#ec4899', yellow: '#eab308', black: '#171717', white: '#f8fafc', gold: '#d4af37', teal: '#0d9488' };

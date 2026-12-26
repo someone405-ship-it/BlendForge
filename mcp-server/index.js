@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = parseInt(process.env.BLENDFORGE_BRIDGE_PORT || '8787', 10);
+const HOST = process.env.BLENDFORGE_BRIDGE_HOST || '127.0.0.1';
 const TOKEN = process.env.BLENDFORGE_TOKEN || '';
 const PROJECT_FILE = process.env.BLENDFORGE_PROJECT
   ? resolve(process.env.BLENDFORGE_PROJECT)
@@ -41,7 +42,7 @@ let fileProjectAt = 0;
 let commandQueue = [];
 let lastRender = null;      // {image, at}
 let renderWaiters = [];
-function saveProjectFile() { try { writeFileSync(PROJECT_FILE, JSON.stringify(fileProject, null, 2)); fileProjectAt = Date.now(); } catch (e) { log('save failed:', e.message); } }
+function saveProjectFile() { try { mkdirSync(dirname(PROJECT_FILE), { recursive: true }); writeFileSync(PROJECT_FILE, JSON.stringify(fileProject, null, 2)); fileProjectAt = Date.now(); } catch (e) { log('save failed:', e.message); } }
 function currentProject() { return appProject && appStateAt >= fileProjectAt ? appProject : fileProject; }
 function setProject(p, alsoFile = true) {
   appProject = p; appStateAt = Date.now();
@@ -63,15 +64,59 @@ function assignUV(mesh) {
   mesh.faceUVs = mesh.faces.map(f => f.map(() => [0, 0]));
   return mesh;
 }
+// Match the app's primitive finalization: weld duplicated seam/pole vertices
+// and remove degenerate faces before these meshes are exported or displayed.
+function weldServerMesh(input, eps = 1e-6) {
+  const map = new Map(), lookup = new Map(), vertices = [], faces = [], faceUVs = [], colors = [];
+  const seenFaces = new Set();
+  input.vertices.forEach((v, i) => {
+    if (!v.every(Number.isFinite)) { map.set(i, -1); return; }
+    const cell = v.map(x => Math.floor(x / eps));
+    let found = -1;
+    // Check adjacent hash cells too. Rounding only one cell can split a seam
+    // when two mathematically identical points lie on opposite sides of a
+    // rounding boundary.
+    search: for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      const candidates = lookup.get(`${cell[0] + dx}_${cell[1] + dy}_${cell[2] + dz}`) || [];
+      for (const ni of candidates) if (vertices[ni].every((x, k) => Math.abs(x - v[k]) <= eps)) { found = ni; break search; }
+    }
+    if (found >= 0) map.set(i, found);
+    else {
+      const ni = vertices.length, key = cell.join('_');
+      if (!lookup.has(key)) lookup.set(key, []);
+      lookup.get(key).push(ni); map.set(i, ni); vertices.push([...v]);
+      if (input.colors) colors.push([...(input.colors[i] ?? [1, 1, 1])]);
+    }
+  });
+  input.faces.forEach((f, fi) => {
+    if (!f || f.length < 3) return;
+    const nf = [], nuv = [], seen = new Set();
+    f.forEach((oldIndex, corner) => {
+      const mapped = map.get(oldIndex);
+      if (mapped === undefined || mapped < 0 || seen.has(mapped)) return;
+      seen.add(mapped); nf.push(mapped);
+      if (input.faceUVs) nuv.push(input.faceUVs[fi]?.[corner] ?? [0, 0]);
+    });
+    if (nf.length < 3) return;
+    const key = [...nf].sort((a, b) => a - b).join('_');
+    if (seenFaces.has(key)) return;
+    seenFaces.add(key); faces.push(nf); if (input.faceUVs) faceUVs.push(nuv);
+  });
+  const out = { vertices, faces };
+  if (input.faceUVs) out.faceUVs = faceUVs;
+  if (input.colors) out.colors = colors;
+  return out;
+}
+function finalizeServerMesh(mesh) { return assignUV(weldServerMesh(mesh)); }
 function boxMesh([sx = 1, sy = 1, sz = 1] = []) {
   const x = sx / 2, y = sy / 2, z = sz / 2;
-  return assignUV({ vertices: [[-x,-y,-z],[x,-y,-z],[x,y,-z],[-x,y,-z],[-x,-y,z],[x,-y,z],[x,y,z],[-x,y,z]], faces: [[0,1,2,3],[5,4,7,6],[4,0,3,7],[1,5,6,2],[3,2,6,7],[4,5,1,0]] });
+  return finalizeServerMesh({ vertices: [[-x,-y,-z],[x,-y,-z],[x,y,-z],[-x,y,-z],[-x,-y,z],[x,-y,z],[x,y,z],[-x,y,z]], faces: [[3,2,1,0],[6,7,4,5],[7,3,0,4],[2,6,5,1],[7,6,2,3],[0,1,5,4]] });
 }
 function sphereMesh(r = 0.55, seg = 18, rings = 12) {
   const vs = [], fs = [];
   for (let j = 0; j <= rings; j++) { const phi = j / rings * Math.PI; for (let i = 0; i <= seg; i++) { const th = i / seg * Math.PI * 2; vs.push([r * Math.sin(phi) * Math.cos(th), r * Math.cos(phi), r * Math.sin(phi) * Math.sin(th)]); } }
   for (let j = 0; j < rings; j++) for (let i = 0; i < seg; i++) { const a = j * (seg + 1) + i, b = a + 1, c = a + seg + 1, d = c + 1; if (j > 0) fs.push([a, c, b]); if (j < rings - 1) fs.push([b, c, d]); if (j === 0) fs.push([a, c, d]); if (j === rings - 1) fs.push([a, c, b]); }
-  return assignUV({ vertices: vs, faces: fs });
+  return finalizeServerMesh({ vertices: vs, faces: fs.map(f => [...f].reverse()) });
 }
 function cylinderMesh(rt, rb, h, seg = 18) {
   const vs = [], fs = [], hh = h / 2;
@@ -79,13 +124,47 @@ function cylinderMesh(rt, rb, h, seg = 18) {
   for (let i = 0; i <= seg; i++) { const t = i / seg * Math.PI * 2; vs.push([rt * Math.cos(t), hh, rt * Math.sin(t)]); }
   const ct = vs.length; vs.push([0, hh, 0]); const cb = vs.length; vs.push([0, -hh, 0]);
   for (let i = 0; i < seg; i++) { fs.push([i, i + 1, seg + 1 + i + 1, seg + 1 + i]); fs.push([ct, seg + 1 + i, seg + 1 + i + 1]); fs.push([cb, i + 1, i]); }
-  return assignUV({ vertices: vs, faces: fs });
+  return finalizeServerMesh({ vertices: vs, faces: fs.map(f => [...f].reverse()) });
 }
 function torusMesh(R = 0.55, r = 0.22, seg = 22, tube = 12) {
   const vs = [], fs = [];
   for (let i = 0; i <= seg; i++) for (let j = 0; j <= tube; j++) { const u = i / seg * Math.PI * 2, v = j / tube * Math.PI * 2; vs.push([(R + r * Math.cos(v)) * Math.cos(u), r * Math.sin(v), (R + r * Math.cos(v)) * Math.sin(u)]); }
   for (let i = 0; i < seg; i++) for (let j = 0; j < tube; j++) { const a = i * (tube + 1) + j, b = a + tube + 1; fs.push([a, b, b + 1, a + 1]); }
-  return assignUV({ vertices: vs, faces: fs });
+  return finalizeServerMesh({ vertices: vs, faces: fs.map(f => [...f].reverse()) });
+}
+function icosahedronMesh(radius = 0.6) {
+  const t = (1 + Math.sqrt(5)) / 2;
+  const raw = [[-1,t,0],[1,t,0],[-1,-t,0],[1,-t,0],[0,-1,t],[0,1,t],[0,-1,-t],[0,1,-t],[t,0,-1],[t,0,1],[-t,0,-1],[-t,0,1]];
+  const vertices = raw.map(v => { const n = Math.hypot(...v); return v.map(x => x / n * radius); });
+  const faces = [[0,11,5],[0,5,1],[0,1,7],[0,7,10],[0,10,11],[1,5,9],[5,11,4],[11,10,2],[10,7,6],[7,1,8],[3,9,4],[3,4,2],[3,2,6],[3,6,8],[3,8,9],[4,9,5],[2,4,11],[6,2,10],[8,6,7],[9,8,1]];
+  return finalizeServerMesh({ vertices, faces });
+}
+function torusKnotMesh(seg = 48, tube = 10, p = 2, q = 3, radius = 0.55) {
+  const points = [], frames = [];
+  for (let i = 0; i <= seg; i++) {
+    const u = i / seg * Math.PI * 2;
+    points.push([radius * (2 + Math.cos(q * u)) * Math.cos(p * u), radius * (2 + Math.cos(q * u)) * Math.sin(p * u), radius * Math.sin(q * u)]);
+  }
+  const sub = (a, b) => a.map((x, i) => x - b[i]);
+  const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+  const norm = a => { const l = Math.hypot(...a) || 1; return a.map(x => x / l); };
+  for (let i = 0; i <= seg; i++) {
+    const tangent = norm(sub(points[Math.min(seg, i + 1)], points[Math.max(0, i - 1)]));
+    const arbitrary = Math.abs(tangent[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+    const n = norm(cross(arbitrary, tangent));
+    frames.push({ n, b: norm(cross(tangent, n)) });
+  }
+  // The curve is periodic, but one-sided endpoint tangents produce different
+  // frames at u=0 and u=2π. Reuse the first frame at the closing ring.
+  points[seg] = [...points[0]];
+  frames[seg] = { n: [...frames[0].n], b: [...frames[0].b] };
+  const vertices = [], faces = [], tubeRadius = 0.22;
+  for (let i = 0; i <= seg; i++) for (let j = 0; j <= tube; j++) {
+    const a = j / tube * Math.PI * 2, f = frames[i];
+    vertices.push(points[i].map((x, k) => x + tubeRadius * (f.n[k] * Math.cos(a) + f.b[k] * Math.sin(a))));
+  }
+  for (let i = 0; i < seg; i++) for (let j = 0; j < tube; j++) { const a = i * (tube + 1) + j, b = a + tube + 1; faces.push([a, b, b + 1, a + 1]); }
+  return finalizeServerMesh({ vertices, faces: faces.map(f => [...f].reverse()) });
 }
 function primitiveMesh(kind = 'cube') {
   switch (kind) {
@@ -93,13 +172,121 @@ function primitiveMesh(kind = 'cube') {
     case 'cylinder': return cylinderMesh(0.38, 0.38, 1.1, 20);
     case 'cone': return cylinderMesh(0.001, 0.55, 1.1, 20);
     case 'torus': return torusMesh();
-    case 'plane': return assignUV({ vertices: [[-1,0,-1],[1,0,-1],[1,0,1],[-1,0,1]], faces: [[0,1,2,3]] });
+    case 'plane': return assignUV({ vertices: [[-1,0,-1],[1,0,-1],[1,0,1],[-1,0,1]], faces: [[0,2,3,1]] });
+    case 'icosahedron': return icosahedronMesh();
+    case 'knot': return torusKnotMesh();
     case 'disc': return cylinderMesh(0.55, 0.55, 0.08, 24);
     default: return boxMesh([1, 1, 1]);
   }
 }
 const matOf = (color = '#f97316', extra = {}) => ({ color, metallic: 0.1, roughness: 0.5, emission: '#000000', emissionIntensity: 0, opacity: 1, textureKind: 'none', textureScale: 1, bumpScale: 0, envMapIntensity: 0.7, ...extra });
 const modsOf = () => ({ subdiv: false, subdivLevels: 1, mirrorX: false, mirrorY: false, mirrorZ: false, arrayCount: 1, arrayOffset: [0, 0, 0], wireframe: false, solidify: 0 });
+
+// Server-side counterpart of the app's non-destructive display modifiers.
+// Export files must describe what the user sees, including hidden-object and
+// modifier filtering, even when no live app is connected.
+function cloneServerMesh(mesh) { return JSON.parse(JSON.stringify(mesh)); }
+function combineServerMeshes(parts) {
+  const vertices = [], faces = [], faceUVs = [], colors = []; let hasUV = false, hasColor = false;
+  for (const part of parts) {
+    const source = part.mesh, offset = vertices.length;
+    vertices.push(...source.vertices.map(v => [...v]));
+    hasUV ||= !!source.faceUVs; hasColor ||= !!source.colors;
+    source.vertices.forEach((_v, i) => colors.push(source.colors?.[i] ? [...source.colors[i]] : [1, 1, 1]));
+    source.faces.forEach((f, fi) => {
+      faces.push(f.map(i => i + offset));
+      faceUVs.push(source.faceUVs?.[fi]?.map(u => [...u]) ?? f.map(() => [0, 0]));
+    });
+  }
+  const out = { vertices, faces };
+  if (hasUV) out.faceUVs = faceUVs;
+  if (hasColor) out.colors = colors;
+  return out;
+}
+function serverNormals(mesh) {
+  const normals = mesh.vertices.map(() => [0, 0, 0]);
+  for (const f of mesh.faces) {
+    if (f.length < 3) continue;
+    const a = mesh.vertices[f[0]], b = mesh.vertices[f[1]], c = mesh.vertices[f[2]];
+    if (!a || !b || !c) continue;
+    const u = b.map((x, i) => x - a[i]), v = c.map((x, i) => x - a[i]);
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    for (const i of f) if (normals[i]) for (let k = 0; k < 3; k++) normals[i][k] += n[k];
+  }
+  return normals.map(n => { const l = Math.hypot(...n) || 1; return n.map(x => x / l); });
+}
+function subdivideServerMesh(input, levels) {
+  let mesh = cloneServerMesh(input);
+  for (let level = 0; level < Math.max(1, Math.min(3, Math.round(levels || 1))); level++) {
+    const edgeMid = new Map();
+    const mid = (a, b) => {
+      const key = a < b ? `${a}_${b}` : `${b}_${a}`;
+      if (!edgeMid.has(key)) {
+        const va = mesh.vertices[a], vb = mesh.vertices[b];
+        edgeMid.set(key, mesh.vertices.length);
+        mesh.vertices.push(va.map((x, i) => (x + vb[i]) / 2));
+        if (mesh.colors) mesh.colors.push(va.map((x, i) => (x + (mesh.colors[b]?.[i] ?? x)) / 2));
+      }
+      return edgeMid.get(key);
+    };
+    const nextFaces = [], nextUV = [];
+    mesh.faces.forEach((f, fi) => {
+      if (f.length < 3) return;
+      const center = mesh.vertices.length;
+      mesh.vertices.push([0, 1, 2].map(k => f.reduce((s, i) => s + mesh.vertices[i][k], 0) / f.length));
+      if (mesh.colors) mesh.colors.push([...(mesh.colors[f[0]] ?? [1, 1, 1])]);
+      const mids = f.map((a, i) => mid(a, f[(i + 1) % f.length]));
+      f.forEach((a, i) => {
+        nextFaces.push([a, mids[i], center, mids[(i + f.length - 1) % f.length]]);
+        if (mesh.faceUVs) {
+          const uv = mesh.faceUVs[fi] ?? [];
+          nextUV.push([uv[i] ?? [0, 0], uv[(i + 1) % f.length] ?? [0, 0], [0.5, 0.5], uv[(i + f.length - 1) % f.length] ?? [0, 0]]);
+        }
+      });
+    });
+    mesh.faces = nextFaces;
+    if (mesh.faceUVs) mesh.faceUVs = nextUV;
+  }
+  return mesh;
+}
+function serverDisplayMesh(input, mods) {
+  let mesh = cloneServerMesh(input);
+  if (mods?.solidify) {
+    const normals = serverNormals(mesh), thickness = mods.solidify, count = mesh.vertices.length;
+    const top = cloneServerMesh(mesh), bottom = cloneServerMesh(mesh);
+    top.vertices = mesh.vertices.map((v, i) => v.map((x, k) => x + normals[i][k] * thickness / 2));
+    bottom.vertices = mesh.vertices.map((v, i) => v.map((x, k) => x - normals[i][k] * thickness / 2));
+    bottom.faces = bottom.faces.map(f => [...f].reverse());
+    const combined = combineServerMeshes([{ mesh: top }, { mesh: bottom }]);
+    const edges = new Map();
+    mesh.faces.forEach(f => f.forEach((a, i) => { const b = f[(i + 1) % f.length], k = a < b ? `${a}_${b}` : `${b}_${a}`; edges.set(k, (edges.get(k) ?? 0) + 1); }));
+    mesh.faces.forEach(f => f.forEach((a, i) => {
+      const b = f[(i + 1) % f.length], k = a < b ? `${a}_${b}` : `${b}_${a}`;
+      if (edges.get(k) === 1) combined.faces.push([a, b, b + count, a + count]);
+    }));
+    mesh = combined;
+  }
+  for (const [enabled, axis] of [[mods?.mirrorX, 0], [mods?.mirrorY, 1], [mods?.mirrorZ, 2]]) {
+    if (!enabled) continue;
+    const reflected = cloneServerMesh(mesh);
+    reflected.vertices = reflected.vertices.map(v => v.map((x, i) => i === axis ? -x : x));
+    reflected.faces = reflected.faces.map(f => [...f].reverse());
+    if (reflected.faceUVs) reflected.faceUVs = reflected.faceUVs.map(f => [...f].reverse());
+    mesh = combineServerMeshes([{ mesh }, { mesh: reflected }]);
+  }
+  const count = Math.max(1, Math.min(64, Math.round(mods?.arrayCount || 1)));
+  if (count > 1) {
+    const parts = [{ mesh }], off = mods.arrayOffset || [0, 0, 0];
+    for (let i = 1; i < count; i++) {
+      const copy = cloneServerMesh(mesh);
+      copy.vertices = copy.vertices.map(v => v.map((x, k) => x + off[k] * i));
+      parts.push({ mesh: copy });
+    }
+    mesh = combineServerMeshes(parts);
+  }
+  if (mods?.subdiv) mesh = subdivideServerMesh(mesh, mods.subdivLevels);
+  return mesh;
+}
 function mkObj(name, mesh, material, position = [0, 0.6, 0], extra = {}) {
   return { id: uid('o'), name, kind: 'mesh', mesh, position, rotation: [0, 0, 0], scale: [1, 1, 1], material, visible: true, locked: false, modifiers: modsOf(), smoothShading: false, ...extra };
 }
@@ -182,13 +369,21 @@ function worldVerts(project, obj) {
   let m = trsMatrix(obj.position || [0,0,0], obj.rotation || [0,0,0], obj.scale || [1,1,1]);
   let parent = obj.parentId ? byId.get(obj.parentId) : null; const guard = new Set();
   while (parent && !guard.has(parent.id)) { guard.add(parent.id); m = matMul(trsMatrix(parent.position || [0,0,0], parent.rotation || [0,0,0], parent.scale || [1,1,1]), m); parent = parent.parentId ? byId.get(parent.parentId) : null; }
-  return obj.mesh.vertices.map(v => applyMat(m, v));
+  return serverDisplayMesh(obj.mesh, obj.modifiers).vertices.map(v => applyMat(m, v));
+}
+function exportableMeshes(project) {
+  return project.objects.filter(o => o.kind === 'mesh' && o.mesh && o.visible !== false && !objectHasHiddenAncestor(project, o));
+}
+function objectHasHiddenAncestor(project, obj) {
+  const byId = new Map(project.objects.map(o => [o.id, o])); const seen = new Set(); let parent = obj.parentId ? byId.get(obj.parentId) : null;
+  while (parent && !seen.has(parent.id)) { if (parent.visible === false) return true; seen.add(parent.id); parent = parent.parentId ? byId.get(parent.parentId) : null; }
+  return false;
 }
 function exportSTLText(project) {
   let out = `solid BlendForge\n`;
-  for (const o of project.objects.filter(o => o.kind === 'mesh' && o.mesh)) {
-    const vs = worldVerts(project, o);
-    for (const f of o.mesh.faces) for (let i = 1; i + 1 < f.length; i++) {
+  for (const o of exportableMeshes(project)) {
+    const mesh = serverDisplayMesh(o.mesh, o.modifiers), vs = worldVerts(project, o);
+    for (const f of mesh.faces) for (let i = 1; i + 1 < f.length; i++) {
       const [a, b, c] = [vs[f[0]], vs[f[i]], vs[f[i + 1]]];
       out += ` facet normal 0 0 0\n  outer loop\n`;
       for (const v of [a, b, c]) out += `   vertex ${v[0]} ${v[1]} ${v[2]}\n`;
@@ -199,11 +394,11 @@ function exportSTLText(project) {
 }
 function exportOBJText(project) {
   let out = '# BlendForge export\n'; let off = 0;
-  for (const o of project.objects.filter(o => o.kind === 'mesh' && o.mesh)) {
-    const vs = worldVerts(project, o);
+  for (const o of exportableMeshes(project)) {
+    const mesh = serverDisplayMesh(o.mesh, o.modifiers), vs = worldVerts(project, o);
     out += `o ${o.name.replace(/\s+/g, '_')}\n`;
     vs.forEach(v => { out += `v ${v[0]} ${v[1]} ${v[2]}\n`; });
-    o.mesh.faces.forEach(f => { out += `f ${f.map(i => i + 1 + off).join(' ')}\n`; });
+    mesh.faces.forEach(f => { out += `f ${f.map(i => i + 1 + off).join(' ')}\n`; });
     off += vs.length;
   }
   return out;
@@ -214,7 +409,7 @@ const TOOLS = [
   { name: 'get_project', description: 'Return the full current BlendForge project (objects, meshes summarised lightly is NOT done — full JSON). Use list_objects for a compact view.', inputSchema: { type: 'object', properties: {} } },
   { name: 'list_objects', description: 'List scene objects with kind, transform, material colour and vertex/face counts.', inputSchema: { type: 'object', properties: {} } },
   { name: 'create_project', description: 'Start a fresh project with the given name. Clears the live app scene too (undoable there).', inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] } },
-  { name: 'add_primitive', description: 'Add a primitive mesh (cube, sphere, cylinder, cone, torus, plane, disc) at a position with a PBR colour.', inputSchema: { type: 'object', properties: { kind: { type: 'string', enum: ['cube', 'sphere', 'cylinder', 'cone', 'torus', 'plane', 'disc'] }, name: { type: 'string' }, position: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 }, color: { type: 'string' }, metallic: { type: 'number' }, roughness: { type: 'number' } }, required: ['kind'] } },
+  { name: 'add_primitive', description: 'Add a primitive mesh (cube, sphere, cylinder, cone, torus, plane, disc) at a position with a PBR colour.', inputSchema: { type: 'object', properties: { kind: { type: 'string', enum: ['cube', 'sphere', 'cylinder', 'cone', 'torus', 'plane', 'disc', 'icosahedron', 'knot'] }, name: { type: 'string' }, position: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 }, color: { type: 'string' }, metallic: { type: 'number' }, roughness: { type: 'number' } }, required: ['kind'] } },
   { name: 'add_light', description: 'Add a sun/point/spot/area light.', inputSchema: { type: 'object', properties: { type: { type: 'string', enum: ['sun', 'point', 'spot', 'area'] }, name: { type: 'string' }, color: { type: 'string' }, intensity: { type: 'number' }, position: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 } } } },
   { name: 'add_camera', description: 'Add a camera object (can be keyframed/piloted in the app).', inputSchema: { type: 'object', properties: { name: { type: 'string' }, position: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 }, rotation: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 }, fov: { type: 'number' } } } },
   { name: 'transform_object', description: 'Set position/rotation(degrees)/scale of an object by id or name.', inputSchema: { type: 'object', properties: { id: { type: 'string' }, name: { type: 'string' }, position: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 }, rotation: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 }, scale: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 } } } },
@@ -235,7 +430,7 @@ function summarize(project) {
 function runTool(name, args = {}) {
   const project = cloneProject(currentProject());
   switch (name) {
-    case 'get_project': return { project: stripMeshes(project) , note: 'Mesh vertex arrays stripped for brevity — use list_objects for the index, or export_project json for full data.' };
+    case 'get_project': return { project };
     case 'list_objects': return { projectName: project.name, count: project.objects.length, keyframes: project.keyframes?.length ?? 0, objects: summarize(project), bridgePendingCommands: commandQueue.length, appConnected: !!appProject };
     case 'create_project': {
       const p = blankProject(args.name || 'MCP Project');
@@ -251,21 +446,23 @@ function runTool(name, args = {}) {
     }
     case 'add_primitive': {
       const kind = args.kind;
+      const supported = ['cube', 'sphere', 'cylinder', 'cone', 'torus', 'plane', 'disc', 'icosahedron', 'knot'];
+      if (!supported.includes(kind)) throw new Error('Unsupported primitive kind: ' + kind);
       const mesh = primitiveMesh(kind);
-      const o = mkObj(args.name || kind[0].toUpperCase() + kind.slice(1), mesh, matOf(args.color || '#f97316', { metallic: args.metallic ?? 0.1, roughness: args.roughness ?? 0.5 }), args.position || [0, 0.6, 0], { smoothShading: kind === 'sphere' || kind === 'torus' });
+      const o = mkObj(args.name || kind[0].toUpperCase() + kind.slice(1), mesh, matOf(args.color || '#f97316', { metallic: args.metallic ?? 0.1, roughness: args.roughness ?? 0.5 }), args.position || [0, 0.6, 0], { smoothShading: kind === 'sphere' || kind === 'torus' || kind === 'knot' });
       project.objects.push(o); setProject(project);
-      enqueue('add_primitive', { kind, name: o.name, position: o.position, color: o.material.color, metallic: o.material.metallic, roughness: o.material.roughness });
+      enqueue('add_object', { object: o });
       return { ok: true, object: summarize({ objects: [o] })[0], note: commandQueue.length ? 'Also sent live to the app.' : '' };
     }
     case 'add_light': {
       const type = args.type || 'sun';
       const o = { id: uid('o'), name: args.name || (type[0].toUpperCase() + type.slice(1) + ' Light'), kind: 'light', position: args.position || (type === 'sun' ? [6, 9, 4] : [2, 3, 2]), rotation: [-50, 30, 0], scale: [1, 1, 1], material: matOf('#ffffff'), visible: true, locked: false, modifiers: modsOf(), smoothShading: false, light: { type, color: args.color || '#fff4e0', intensity: args.intensity ?? (type === 'sun' ? 2.6 : 18), angle: 0.6, distance: 0, shadow: type !== 'point', size: 1 } };
-      project.objects.push(o); setProject(project); enqueue('add_light', { type, name: o.name, color: o.light.color, intensity: o.light.intensity, position: o.position });
+      project.objects.push(o); setProject(project); enqueue('add_object', { object: o });
       return { ok: true, object: o.name, id: o.id };
     }
     case 'add_camera': {
       const o = { id: uid('o'), name: args.name || 'Camera', kind: 'camera', position: args.position || [6.5, 5, 8], rotation: args.rotation || [-28, 38, 0], scale: [1, 1, 1], material: matOf('#ffffff'), visible: true, locked: false, modifiers: modsOf(), smoothShading: false, camera: { fov: args.fov || 50, clipStart: 0.1, clipEnd: 200 } };
-      project.objects.push(o); setProject(project); enqueue('add_camera', { name: o.name, position: o.position, rotation: o.rotation });
+      project.objects.push(o); setProject(project); enqueue('add_object', { object: o });
       return { ok: true, object: o.name, id: o.id };
     }
     case 'transform_object': {
@@ -277,7 +474,7 @@ function runTool(name, args = {}) {
     case 'set_material': {
       const o = findObject(project, args.id || args.name); if (!o) throw new Error('Object not found: ' + (args.id || args.name));
       o.material = { ...matOf(o.material?.color || '#888888'), ...(o.material || {}), color: args.color ?? o.material?.color, metallic: args.metallic ?? o.material?.metallic ?? 0.1, roughness: args.roughness ?? o.material?.roughness ?? 0.5, emission: args.emission ?? o.material?.emission ?? '#000000', emissionIntensity: args.emissionIntensity ?? o.material?.emissionIntensity ?? 0, opacity: args.opacity ?? o.material?.opacity ?? 1 };
-      setProject(project); enqueue('set_material', { id: o.id, name: o.name, color: args.color, metallic: args.metallic, roughness: args.roughness, emission: args.emission, emissionIntensity: args.emissionIntensity, opacity: args.opacity });
+      setProject(project); enqueue('set_material', { id: o.id, name: o.name, ...o.material });
       return { ok: true, object: o.name, material: o.material };
     }
     case 'delete_object': {
@@ -290,10 +487,26 @@ function runTool(name, args = {}) {
     }
     case 'duplicate_object': {
       const o = findObject(project, args.id || args.name); if (!o) throw new Error('Object not found');
-      const copy = JSON.parse(JSON.stringify(o)); copy.id = uid('o'); copy.name = o.name + ' copy';
-      copy.position = [o.position[0] + 0.4, o.position[1], o.position[2] + 0.4];
-      project.objects.push(copy); setProject(project); enqueue('duplicate_object', { id: o.id, name: o.name });
-      return { ok: true, duplicated: o.name + ' → ' + copy.name, id: copy.id };
+      const ids = new Set([o.id]); let grew = true;
+      while (grew) { grew = false; project.objects.forEach(x => { if (x.parentId && ids.has(x.parentId) && !ids.has(x.id)) { ids.add(x.id); grew = true; } }); }
+      const idMap = new Map([...ids].map(id => [id, uid('o')]));
+      const copies = project.objects.filter(x => ids.has(x.id)).map(x => {
+        const copy = JSON.parse(JSON.stringify(x)); copy.id = idMap.get(x.id); copy.name = x.name + ' copy';
+        copy.parentId = x.parentId && idMap.has(x.parentId) ? idMap.get(x.parentId) : x.parentId;
+        if (x.id === o.id) copy.position = [x.position[0] + 0.4, x.position[1], x.position[2] + 0.4];
+        if (copy.skin) {
+          copy.skin.weights = Object.fromEntries(Object.entries(copy.skin.weights).map(([bone, weights]) => [idMap.get(bone) ?? bone, weights]));
+          copy.skin.bindInverse = Object.fromEntries(Object.entries(copy.skin.bindInverse).map(([bone, matrix]) => [bone === '__object__' ? bone : idMap.get(bone) ?? bone, matrix]));
+        }
+        return copy;
+      });
+      const copiedKeys = (project.keyframes || []).filter(k => ids.has(k.objectId)).map(k => ({ ...JSON.parse(JSON.stringify(k)), id: uid('k'), objectId: idMap.get(k.objectId) }));
+      project.objects.push(...copies); project.keyframes = [...(project.keyframes || []), ...copiedKeys];
+      setProject(project); enqueue('add_objects', { objects: copies });
+      // Keyframes are included in the full-state command below when present;
+      // the app also accepts them through the project payload.
+      if (copiedKeys.length) enqueue('set_project', { project });
+      return { ok: true, duplicated: o.name + ' → ' + copies[0].name, id: copies[0].id, count: copies.length };
     }
     case 'apply_recipe': {
       const recipe = String(args.recipe || '').toLowerCase();
@@ -303,13 +516,13 @@ function runTool(name, args = {}) {
       if (use === 'cube') { objs = [mkObj('Cube', boxMesh([1, 1, 1]), matOf('#f97316'), args.position || [0, 0.6, 0])]; }
       else objs = recipeObjects(use, args.position || [0, 0, 0]);
       project.objects.push(...objs); setProject(project);
-      enqueue('apply_recipe', { recipe: use, position: args.position || [0, 0, 0] });
+      enqueue('add_objects', { objects: objs });
       return { ok: true, recipe: use, added: objs.map(o => o.name) };
     }
     case 'build_from_prompt': {
       const objs = promptObjects(args.prompt);
       project.objects.push(...objs); setProject(project);
-      enqueue('build_from_prompt', { prompt: args.prompt });
+      enqueue('add_objects', { objects: objs });
       return { ok: true, added: objs.length, names: objs.map(o => o.name), note: 'Built as editable objects (not a picture).' };
     }
     case 'set_keyframe': {
@@ -317,24 +530,27 @@ function runTool(name, args = {}) {
       const kf = { id: uid('k'), frame: Math.round(args.frame), objectId: o.id, position: args.position || [...o.position], rotation: args.rotation || [...o.rotation], scale: args.scale || [...o.scale], channels: ['location', 'rotation', 'scale'] };
       project.keyframes = [...(project.keyframes || []).filter(k => !(k.objectId === kf.objectId && k.frame === kf.frame)), kf];
       project.durationFrames = Math.max(project.durationFrames || 96, kf.frame);
-      setProject(project); enqueue('set_keyframe', { id: o.id, name: o.name, frame: kf.frame, position: kf.position, rotation: kf.rotation, scale: kf.scale });
+      setProject(project); enqueue('set_keyframe', { id: o.id, name: o.name, frame: kf.frame, position: kf.position, rotation: kf.rotation, scale: kf.scale, channels: kf.channels, interp: kf.interp });
       return { ok: true, keyframe: { object: o.name, frame: kf.frame } };
     }
     case 'export_project': {
       const fmt = args.format;
-      const slug = (project.name || 'blendforge').toLowerCase().replace(/[^a-z0-9-_]+/g, '-');
-      const filename = args.filename || `${slug}.${fmt === 'json' ? 'blendforge.json' : fmt}`;
-      const path = join(EXPORT_DIR, filename);
+      if (!['json', 'stl', 'obj'].includes(fmt)) throw new Error('Unsupported format ' + fmt);
+      const slug = (project.name || 'blendforge').toLowerCase().replace(/[^a-z0-9-_]+/g, '-') || 'blendforge';
+      const filename = String(args.filename || `${slug}.${fmt === 'json' ? 'blendforge.json' : fmt}`);
+      const path = resolve(EXPORT_DIR, filename);
+      // Only a plain file name is accepted. Absolute paths, nested paths and
+      // ../ traversal must never escape the dedicated export directory.
+      if (dirname(path) !== EXPORT_DIR || filename.includes('\0')) throw new Error('filename must be a plain file name inside exports/');
       let content;
       if (fmt === 'json') content = JSON.stringify(project, null, 2);
       else if (fmt === 'stl') content = exportSTLText(project);
-      else if (fmt === 'obj') content = exportOBJText(project);
-      else throw new Error('Unsupported format ' + fmt);
+      else content = exportOBJText(project);
       writeFileSync(path, content);
       return { ok: true, path, bytes: Buffer.byteLength(content), format: fmt, projectFile: PROJECT_FILE };
     }
     case 'list_recipes': {
-      return { ok: true, recipes: ['chair', 'table', 'house', 'robot', 'car', 'rocket', 'tree', 'lamp', 'mountain', 'snowman', 'building', 'sword'], primitives: ['cube', 'sphere', 'cylinder', 'cone', 'torus', 'plane', 'icosahedron'] };
+      return { ok: true, recipes: ['chair', 'table', 'house', 'robot', 'car', 'rocket', 'tree', 'lamp', 'mountain', 'snowman', 'building', 'sword'], primitives: ['cube', 'sphere', 'cylinder', 'cone', 'torus', 'plane', 'disc', 'icosahedron', 'knot'] };
     }
     case 'scene_stats': {
       const byKind = {};
@@ -440,7 +656,7 @@ const bridge = createServer(async (req, res) => {
     return sendJson(res, 404, { error: 'Not found: ' + url.pathname });
   } catch (e) { return sendJson(res, 500, { error: e.message }); }
 });
-bridge.listen(PORT, '0.0.0.0', () => log(`HTTP bridge listening on http://0.0.0.0:${PORT} (project file: ${PROJECT_FILE})${TOKEN ? ' [token required]' : ' [no token — local/trusted networks only]'}`));
+bridge.listen(PORT, HOST, () => log(`HTTP bridge listening on http://${HOST}:${PORT} (project file: ${PROJECT_FILE})${TOKEN ? ' [token required]' : ' [no token — loopback only by default]'}`));
 
 const transport = new StdioServerTransport();
 await server.connect(transport);

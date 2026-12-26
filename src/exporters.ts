@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { BFObject, BFProject, MeshData, Vec3 } from './types';
-import { applyModifiersForDisplay, buildDisplayGeometry, meshFromTRS, voxelRunsForMeshes as voxelRunsForMeshesImpl } from './mesh';
+import { applyModifiersForDisplay, buildDisplayGeometry, transformMesh, worldMatrixOf, voxelRunsForMeshes as voxelRunsForMeshesImpl } from './mesh';
 
 export function downloadBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -12,17 +12,15 @@ export function downloadText(text: string, filename: string, mime = 'text/plain'
   downloadBlob(new Blob([text], { type: mime }), filename);
 }
 function worldMeshes(objects: BFObject[], scaleFactor = 1) {
-  const byId = new Map(objects.map(o => [o.id, o]));
+  const scale = Number.isFinite(scaleFactor) ? scaleFactor : 1;
   return objects.filter(o => o.kind === 'mesh' && o.mesh && o.visible !== false).map(o => {
-    let mesh = applyModifiersForDisplay(o.mesh!, o.modifiers);
-    let m = meshFromTRS(mesh, o.position, o.rotation, [o.scale[0] * scaleFactor, o.scale[1] * scaleFactor, o.scale[2] * scaleFactor]);
-    // apply parent chain transforms (simple: walk parents adding matrix)
-    let parent = o.parentId ? byId.get(o.parentId) : undefined; const guard = new Set<string>();
-    while (parent && !guard.has(parent.id)) {
-      guard.add(parent.id);
-      m = meshFromTRS(m, parent.position, parent.rotation, parent.scale);
-      parent = parent.parentId ? byId.get(parent.parentId) : undefined;
-    }
+    const display = applyModifiersForDisplay(o.mesh!, o.modifiers);
+    // Bake the complete parent chain, then apply the export unit scale once.
+    // Scaling only the object's local scale leaves parent positions/rotations
+    // in the wrong units for glTF/Unity export presets.
+    const world = worldMatrixOf(objects, o.id);
+    const unitScale = new THREE.Matrix4().makeScale(scale, scale, scale);
+    const m = transformMesh(display, unitScale.multiply(world));
     return { obj: o, mesh: m };
   });
 }
@@ -50,54 +48,89 @@ export function exportOBJ(objects: BFObject[], name: string, scaleFactor = 1): s
   for (const it of items) {
     out += `o ${it.obj.name.replace(/\s+/g, '_')}\n`;
     it.mesh.vertices.forEach(v => { out += `v ${v[0].toFixed(6)} ${v[1].toFixed(6)} ${v[2].toFixed(6)}\n`; });
-    vo += it.mesh.vertices.length;
+    const uvLines: string[] = []; const faceLines: string[] = [];
     it.mesh.faces.forEach((f, fi) => {
       const uvs = it.mesh.faceUVs?.[fi];
-      if (uvs) { /* uv lines emitted once below per object would offset; keep simple vertex-only faces */ }
-      out += `f ${f.map(i => i + 1 + (vo - it.mesh.vertices.length)).join(' ')}\n`;
+      const refs = f.map((vertexIndex, corner) => {
+        const uv = uvs?.[corner] ?? [0, 0];
+        uvLines.push(`vt ${uv[0].toFixed(6)} ${uv[1].toFixed(6)}`);
+        // OBJ indices are one-based and independent for vertices and UVs.
+        return `${vertexIndex + 1 + vo}/${uvLines.length + to}`;
+      });
+      faceLines.push(`f ${refs.join(' ')}`);
     });
-    // vt lines (after faces is invalid OBJ order-wise for strict parsers, so emit vt before faces in a second pass is complex; omit vt lines silently)
-    void to;
+    if (uvLines.length) out += uvLines.join('\n') + '\n';
+    if (faceLines.length) out += faceLines.join('\n') + '\n';
+    vo += it.mesh.vertices.length; to += uvLines.length;
   }
   return out;
 }
 export function buildThreeScene(project: BFProject, scaleFactor = 1): THREE.Scene {
   const scene = new THREE.Scene();
-  const byId = new THREE.Group(); scene.add(byId);
-  const groupMap = new Map<string, THREE.Group>();
-  const getGroup = (o: BFObject): THREE.Object3D => {
-    if (!o.parentId || !byId.getObjectByName('g_' + o.parentId)) {
-      // find or create parent group lazily in order; parents usually precede children here
-    }
-    return groupMap.get(o.parentId ?? '') ?? byId;
+  const root = new THREE.Group(); root.name = 'BlendForge';
+  const scale = Number.isFinite(scaleFactor) ? scaleFactor : 1;
+  // A single scene-root scale converts every descendant, including parented
+  // objects, without applying the conversion twice.
+  root.scale.setScalar(scale); scene.add(root);
+  const objectsById = new Map(project.objects.map(o => [o.id, o]));
+  const nodes = new Map<string, THREE.Object3D>();
+  const setTRS = (node: THREE.Object3D, o: BFObject) => {
+    node.position.set(...o.position);
+    node.rotation.set(THREE.MathUtils.degToRad(o.rotation[0]), THREE.MathUtils.degToRad(o.rotation[1]), THREE.MathUtils.degToRad(o.rotation[2]));
+    node.scale.set(...o.scale);
+    node.visible = o.visible !== false;
   };
-  for (const o of project.objects) {
-    if (o.kind === 'empty') {
-      const g = new THREE.Group(); g.name = 'g_' + o.id; g.position.set(...o.position); g.rotation.set(THREE.MathUtils.degToRad(o.rotation[0]), THREE.MathUtils.degToRad(o.rotation[1]), THREE.MathUtils.degToRad(o.rotation[2])); g.scale.set(...o.scale);
-      groupMap.set(o.id, g); (getGroup(o)).add(g);
-    } else if (o.kind === 'mesh' && o.mesh && o.visible !== false) {
+  const makeNode = (o: BFObject): THREE.Object3D => {
+    const existing = nodes.get(o.id); if (existing) return existing;
+    let node: THREE.Object3D;
+    if (o.kind === 'mesh' && o.mesh && o.visible !== false) {
       const disp = applyModifiersForDisplay(o.mesh, o.modifiers);
       const geo = buildDisplayGeometry(disp, { smooth: o.smoothShading || !!o.modifiers?.subdiv, useVertexColors: o.useVertexColors });
-      const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(o.material.color), metalness: o.material.metallic, roughness: o.material.roughness, emissive: new THREE.Color(o.material.emission), emissiveIntensity: o.material.emissionIntensity, transparent: o.material.opacity < 1, opacity: o.material.opacity, side: o.doubleSide ? THREE.DoubleSide : THREE.FrontSide });
-      const mesh = new THREE.Mesh(geo, mat); mesh.name = o.name;
-      mesh.position.set(o.position[0] * scaleFactor, o.position[1] * scaleFactor, o.position[2] * scaleFactor);
-      mesh.rotation.set(THREE.MathUtils.degToRad(o.rotation[0]), THREE.MathUtils.degToRad(o.rotation[1]), THREE.MathUtils.degToRad(o.rotation[2]));
-      mesh.scale.set(...o.scale);
-      getGroup(o).add(mesh);
+      const mat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(o.material.color), metalness: o.material.metallic, roughness: o.material.roughness,
+        emissive: new THREE.Color(o.material.emission), emissiveIntensity: o.material.emissionIntensity,
+        transparent: o.material.opacity < 1, opacity: o.material.opacity, side: o.doubleSide ? THREE.DoubleSide : THREE.FrontSide,
+        vertexColors: !!o.useVertexColors && !!o.mesh.colors, wireframe: !!o.modifiers?.wireframe, envMapIntensity: o.material.envMapIntensity,
+      });
+      const mesh = new THREE.Mesh(geo, mat); mesh.name = o.name; node = mesh;
     } else if (o.kind === 'light' && o.light) {
       const L = o.light.type === 'sun' ? new THREE.DirectionalLight(o.light.color, o.light.intensity) : o.light.type === 'spot' || o.light.type === 'area' ? new THREE.SpotLight(o.light.color, o.light.intensity, o.light.distance || 0, o.light.angle, 0.5) : new THREE.PointLight(o.light.color, o.light.intensity, o.light.distance || 0);
-      L.name = o.name; L.position.set(...o.position); L.rotation.set(THREE.MathUtils.degToRad(o.rotation[0]), THREE.MathUtils.degToRad(o.rotation[1]), THREE.MathUtils.degToRad(o.rotation[2]));
-      const fwd = new THREE.Vector3(0, 0, -1).applyEuler(L.rotation);
-      const tgt = new THREE.Object3D(); tgt.name = o.name + '_target';
-      tgt.position.copy(L.position.clone().addScaledVector(fwd, 6));
-      (L as any).target = tgt; byId.add(tgt);
-      getGroup(o).add(L);
+      L.name = o.name;
+      if (o.light.type !== 'point') {
+        // Keep the target in the light's local frame so parent transforms and
+        // rotations are respected by glTF viewers.
+        const tgt = new THREE.Object3D(); tgt.name = o.name + '_target'; tgt.position.set(0, 0, -6);
+        L.add(tgt); (L as any).target = tgt;
+      }
+      node = L;
     } else if (o.kind === 'camera') {
       const c = new THREE.PerspectiveCamera(o.camera?.fov ?? 50, 16 / 9, o.camera?.clipStart ?? 0.1, o.camera?.clipEnd ?? 200);
-      c.name = o.name; c.position.set(...o.position); c.rotation.set(THREE.MathUtils.degToRad(o.rotation[0]), THREE.MathUtils.degToRad(o.rotation[1]), THREE.MathUtils.degToRad(o.rotation[2]));
-      getGroup(o).add(c);
+      c.name = o.name; node = c;
+    } else if (o.kind === 'image' && o.mesh && o.visible !== false) {
+      const geo = buildDisplayGeometry(o.mesh, { smooth: false });
+      const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(o.material.color), side: THREE.DoubleSide, transparent: true });
+      const mesh = new THREE.Mesh(geo, mat); mesh.name = o.name; node = mesh;
+    } else {
+      // Keep empties and unsupported/helper nodes as transform parents. This
+      // also preserves children when their parent appears later in the array.
+      node = new THREE.Group(); node.name = o.kind === 'empty' ? 'g_' + o.id : o.name;
     }
-  }
+    setTRS(node, o); nodes.set(o.id, node); return node;
+  };
+  project.objects.forEach(makeNode);
+  const createsCycle = (childId: string, parentId?: string) => {
+    const seen = new Set<string>(); let cur = parentId;
+    while (cur) {
+      if (cur === childId || seen.has(cur)) return true;
+      seen.add(cur); cur = objectsById.get(cur)?.parentId;
+    }
+    return false;
+  };
+  project.objects.forEach(o => {
+    const node = nodes.get(o.id); if (!node) return;
+    const parent = o.parentId ? nodes.get(o.parentId) : undefined;
+    (parent && !createsCycle(o.id, o.parentId) ? parent : root).add(node);
+  });
   return scene;
 }
 export async function exportGLB(project: BFProject, binary = true, scaleFactor = 1): Promise<Blob> {
@@ -105,7 +138,11 @@ export async function exportGLB(project: BFProject, binary = true, scaleFactor =
   const scene = buildThreeScene(project, scaleFactor);
   const exporter = new GLTFExporter();
   const result = await exporter.parseAsync(scene, { binary }) as any;
-  if (binary) return result as Blob;
+  if (binary) {
+    // GLTFExporter resolves binary output as an ArrayBuffer (not a Blob).
+    if (result instanceof Blob) return result;
+    return new Blob([result as ArrayBuffer], { type: 'model/gltf-binary' });
+  }
   const json = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
   return new Blob([json], { type: 'model/gltf+json' });
 }
@@ -127,7 +164,7 @@ export async function exportFBX(project: BFProject): Promise<Blob> {
     const { mesh, obj } = g.it;
     const verts: number[] = []; mesh.vertices.forEach(v => verts.push(v[0], v[1], v[2]));
     const polys: number[] = []; const edges: number[] = [];
-    mesh.faces.forEach(f => f.forEach((vi, i) => { polys.push(i === f.length - 1 ? vi - 2147483648 : vi); }));
+    mesh.faces.forEach(f => f.forEach((vi, i) => { polys.push(i === f.length - 1 ? ~vi : vi); }));
     const edgeSet = new Set<number>();
     mesh.faces.forEach(f => f.forEach((a, i) => { const b = f[(i + 1) % f.length]; const k = a * 100000 + b; if (!edgeSet.has(k)) { edgeSet.add(k); edges.push(a, b); } }));
     const normals: number[] = [];
@@ -165,12 +202,12 @@ export async function export3MF(objects: BFObject[], name: string, scaleFactor =
   zip.file('[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>`);
   zip.folder('_rels')!.file('.rels', `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>`);
   const items = worldMeshes(objects, scaleFactor);
-  let vo = 0; let objectsXml = '';
+  let objectsXml = '';
   items.forEach((it, idx) => {
     let verts = ''; it.mesh.vertices.forEach(v => { verts += `<vertex x="${v[0].toFixed(5)}" y="${v[1].toFixed(5)}" z="${v[2].toFixed(5)}"/>`; });
-    let tris = ''; it.mesh.faces.forEach(f => { for (let i = 1; i + 1 < f.length; i++) tris += `<triangle v1="${f[0] + vo}" v2="${f[i] + vo}" v3="${f[i + 1] + vo}"/>`; });
+    let tris = ''; it.mesh.faces.forEach(f => { for (let i = 1; i + 1 < f.length; i++) tris += `<triangle v1="${f[0]}" v2="${f[i]}" v3="${f[i + 1]}"/>`; });
+    // Each 3MF object has its own vertex list; indices must be local to it.
     objectsXml += `<object id="${idx + 1}" type="model"><mesh><vertices>${verts}</vertices><triangles>${tris}</triangles></mesh></object>`;
-    vo += it.mesh.vertices.length;
   });
   const model = `<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>${objectsXml}</resources><build>${items.map((_, i) => `<item objectid="${i + 1}"/>`).join('')}</build></model>`;
   zip.folder('3D')!.file('3dmodel.model', model);
@@ -198,24 +235,45 @@ export function parseOBJ(text: string) {
   return { vertices: verts, faces, faceUVs: uvs.length ? faceUVs : undefined };
 }
 export function parseSTL(data: ArrayBuffer) {
-  const text = new TextDecoder().decode(data.slice(0, Math.min(512, data.byteLength)));
+  const prefix = new TextDecoder().decode(data.slice(0, Math.min(512, data.byteLength)));
+  let binarySizeValid = false;
+  if (data.byteLength >= 84) {
+    const count = new DataView(data).getUint32(80, true);
+    binarySizeValid = 84 + count * 50 <= data.byteLength;
+  }
+  const startsAscii = /^\s*solid\b/i.test(prefix);
+  const fullText = startsAscii ? new TextDecoder().decode(data) : '';
+  // Binary STL headers are allowed to start with "solid". Prefer a complete
+  // ASCII facet/vertex structure, and use the binary length as a fallback for
+  // ASCII files with unusual headers or no facet keyword.
+  const asciiHint = startsAscii && /\bvertex\s+/i.test(fullText) && (/\bfacet\s+normal\b/i.test(fullText) || !binarySizeValid);
   const vertsMap = new Map<string, number>(); const vertices: [number, number, number][] = []; const faces: number[][] = [];
   const getIdx = (x: number, y: number, z: number) => {
+    if (![x, y, z].every(Number.isFinite)) throw new Error('STL contains a non-finite vertex');
     const k = `${x.toFixed(5)}_${y.toFixed(5)}_${z.toFixed(5)}`;
     if (!vertsMap.has(k)) { vertsMap.set(k, vertices.length); vertices.push([x, y, z]); }
     return vertsMap.get(k)!;
   };
-  if (text.startsWith('solid')) {
+  if (asciiHint) {
+    // ASCII STL is not limited to the first 512 bytes; large files must be
+    // parsed in full. Binary headers may also start with the word "solid".
     const vs: [number, number, number][] = [];
-    for (const line of text.split(/\r?\n/)) {
+    for (const line of fullText.split(/\r?\n/)) {
       const m = line.trim().match(/^vertex\s+([\-\d.eE+]+)\s+([\-\d.eE+]+)\s+([\-\d.eE+]+)/);
-      if (m) { vs.push([parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3])]); if (vs.length === 3) { faces.push(vs.map(v => getIdx(...v))); vs.length = 0; } }
+      if (!m) continue;
+      const v: [number, number, number] = [parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3])];
+      if (!v.every(Number.isFinite)) throw new Error('ASCII STL contains an invalid vertex');
+      vs.push(v); if (vs.length === 3) { faces.push(vs.map(p => getIdx(...p))); vs.length = 0; }
     }
   } else {
+    if (data.byteLength < 84 || !binarySizeValid) throw new Error('Invalid or truncated binary STL');
     const dv = new DataView(data); const count = dv.getUint32(80, true);
     for (let i = 0; i < count; i++) {
       const off = 84 + i * 50; const tri: number[] = [];
-      for (let j = 0; j < 3; j++) { const x = dv.getFloat32(off + 12 + j * 12, true), y = dv.getFloat32(off + 16 + j * 12, true), z = dv.getFloat32(off + 20 + j * 12, true); tri.push(getIdx(x, y, z)); }
+      for (let j = 0; j < 3; j++) {
+        const x = dv.getFloat32(off + 12 + j * 12, true), y = dv.getFloat32(off + 16 + j * 12, true), z = dv.getFloat32(off + 20 + j * 12, true);
+        tri.push(getIdx(x, y, z));
+      }
       faces.push(tri);
     }
   }
@@ -360,17 +418,22 @@ export async function parse3MF(buf: ArrayBuffer): Promise<MeshData[]> {
   const entry = files.find(f => /3dmodel\.model$/i.test(f.name)) ?? files.find(f => /\.model$/i.test(f.name));
   if (!entry) throw new Error('No 3D model XML found inside the 3MF archive');
   const xml = await entry.async('string');
-  const vertices: Vec3[] = [];
-  const vRe = /<vertex\s+x="([\d.eE+-]+)"\s+y="([\d.eE+-]+)"\s+z="([\d.eE+-]+)"/g;
-  let m: RegExpExecArray | null;
-  while ((m = vRe.exec(xml))) vertices.push([parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3])]);
-  const faces: number[][] = [];
-  const tRe = /<triangle\s+v1="(\d+)"\s+v2="(\d+)"\s+v3="(\d+)"/g;
-  while ((m = tRe.exec(xml))) faces.push([+m[1], +m[2], +m[3]]);
-  if (!vertices.length || !faces.length) throw new Error('Empty 3MF model (no vertices/triangles found)');
-  const unitMatch = xml.match(/<model[^>]*\bunit="(\w+)"/);
-  const unit = unitMatch ? unitMatch[1] : '';
-  const mesh: MeshData = { vertices, faces };
-  (mesh as any).__unit = unit;
-  return [mesh];
+  const unit = xml.match(/<model[^>]*\bunit="(\w+)"/)?.[1] ?? '';
+  const parseBlock = (block: string): MeshData => {
+    const vertices: Vec3[] = []; const faces: number[][] = [];
+    const vRe = /<vertex\s+x="([\d.eE+-]+)"\s+y="([\d.eE+-]+)"\s+z="([\d.eE+-]+)"/g;
+    let m: RegExpExecArray | null;
+    while ((m = vRe.exec(block))) vertices.push([parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3])]);
+    const tRe = /<triangle\s+v1="(\d+)"\s+v2="(\d+)"\s+v3="(\d+)"/g;
+    while ((m = tRe.exec(block))) faces.push([+m[1], +m[2], +m[3]]);
+    const mesh: MeshData = { vertices, faces };
+    (mesh as any).__unit = unit;
+    return mesh;
+  };
+  // Triangle indices are local to each 3MF object. Keeping objects separate
+  // avoids applying one object's indices to another object's vertex array.
+  const blocks = [...xml.matchAll(/<object\b[^>]*>([\s\S]*?)<\/object>/gi)].map(x => x[1]);
+  const meshes = (blocks.length ? blocks : [xml]).map(parseBlock).filter(m => m.vertices.length && m.faces.length);
+  if (!meshes.length) throw new Error('Empty 3MF model (no vertices/triangles found)');
+  return meshes;
 }

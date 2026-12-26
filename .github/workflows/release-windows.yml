@@ -4,8 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.4.0)'
-        required: true
+        description: 'Optional release tag (e.g. v1.4.0). Leave empty for an artifact-only branch build.'
+        required: false
+        default: ''
         type: string
       prerelease:
         description: 'Mark as prerelease'
@@ -94,7 +95,14 @@ jobs:
             }
             exit $code
           }
+      - name: Upload Windows EXE artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: blendforge-windows-exe
+          path: desktop/release/*.exe
+          if-no-files-found: error
       - name: Publish EXE assets to the Release
+        if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/')
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
