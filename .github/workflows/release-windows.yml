@@ -37,6 +37,23 @@ jobs:
       - name: Copy web build for packaging
         working-directory: desktop
         run: node copy-dist.js
+      - name: Build Windows unpacked (dir) - bisect step 1
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          npx electron-builder --win --dir --publish never 2>&1 | Tee-Object -FilePath ..\builder-dir.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            Write-Host "::warning::BUILDER_FAILED tail follows"
+            $lines = Get-Content ..\builder-dir.log -Tail 20
+            foreach ($l in $lines) {
+              $clean = ($l -replace '[^\x20-\x7E]', '?') -replace '%', '%25'
+              if ($clean.Length -gt 180) { $clean = $clean.Substring(0, 180) }
+              Write-Host "::error::$clean"
+            }
+            exit $code
+          }
       - name: Build Windows EXE (NSIS installer + portable)
         working-directory: desktop
         shell: pwsh
@@ -45,9 +62,13 @@ jobs:
           npx electron-builder --win --publish never 2>&1 | Tee-Object -FilePath ..\builder.log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
-            $raw = Get-Content ..\builder.log -Tail 80 -Raw
-            $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($raw))
-            Write-Host "::error::BUILDERLOG_B64 $b64"
+            Write-Host "::warning::BUILDER_FAILED tail follows"
+            $lines = Get-Content ..\builder.log -Tail 20
+            foreach ($l in $lines) {
+              $clean = ($l -replace '[^\x20-\x7E]', '?') -replace '%', '%25'
+              if ($clean.Length -gt 180) { $clean = $clean.Substring(0, 180) }
+              Write-Host "::error::$clean"
+            }
             exit $code
           }
       - name: Publish EXE assets to the Release
