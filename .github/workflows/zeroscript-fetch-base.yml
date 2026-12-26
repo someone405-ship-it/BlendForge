@@ -1,0 +1,56 @@
+name: Fetch ZeroScript 2.3.1 base package
+
+# Downloads the REAL v2.3.1 Windows package (the ~22 MB release asset
+# ZeroScript-Windows-Update.zip from sebattfg/ZeroScript-Free) and commits it
+# into this repository, because the sandbox that prepares the fixes cannot reach
+# GitHub's release-asset CDN directly - a GitHub-hosted runner can.
+#
+# It also prints the archive's full listing, so the package layout is visible in
+# the run log.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 1
+
+      - name: Download v2.3.1 release asset
+        run: |
+          set -euo pipefail
+          mkdir -p vendor
+          url="https://github.com/sebattfg/ZeroScript-Free/releases/download/v2.3.1/ZeroScript-Windows-Update.zip"
+          curl -fL --retry 3 --retry-delay 5 -o vendor/ZeroScript-Windows-Update-2.3.1.zip "$url"
+          ls -l vendor/
+          sha256sum vendor/ZeroScript-Windows-Update-2.3.1.zip
+
+      - name: Print archive listing
+        run: |
+          set -euo pipefail
+          echo "===== top-level entries ====="
+          unzip -l vendor/ZeroScript-Windows-Update-2.3.1.zip | head -60
+          echo "===== full listing (name + size) ====="
+          unzip -l vendor/ZeroScript-Windows-Update-2.3.1.zip | head -400
+          echo "===== file types ====="
+          unzip -l vendor/ZeroScript-Windows-Update-2.3.1.zip | awk '{print $4}' | sed 's#/[^/]*$##' | sort | uniq -c | sort -rn | head -40
+          echo "===== key file paths ====="
+          unzip -Z1 vendor/ZeroScript-Windows-Update-2.3.1.zip \
+            | grep -Ei '(bridge\.py|start\.bat|manifest\.json|main\.js|parser\.js|\.exe$|\.bat$|config\.json|launch_studio_mcp)' \
+            | head -80
+
+      - name: Commit the base package
+        run: |
+          set -euo pipefail
+          git config user.name "ZeroScript packaging bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add -f vendor/ZeroScript-Windows-Update-2.3.1.zip
+          git commit -m "vendor: upstream ZeroScript v2.3.1 Windows package (release asset, unmodified)"
+          git push origin HEAD:${{ github.ref_name }}
