@@ -125,7 +125,7 @@ capacitor.config.json  native iOS/Android shell config
 
 BlendForge also ships as a native Windows app (our original Electron shell in [`desktop/`](desktop/README.md) around the same web build):
 
-- **Download**: each GitHub Release contains both the Android APK (`blendforge-<tag>.apk`) and the Windows builds (`BlendForge-<version>-nsis.exe` installer, `BlendForge-<version>-portable.exe` single-file portable — no install needed).
+- **Download**: each GitHub Release contains both the Android APK (`blendforge-<tag>.apk`) and the Windows builds (`BlendForge-<version>-setup.exe` installer, `BlendForge-<version>-portable.exe` single-file portable — no install needed).
 - **Build locally**: `cd desktop && npm ci && npm run prepare:web && npm run dist:win` (Node 20+; outputs in `desktop/release/`).
 
 ## Product rules kept
