@@ -45,27 +45,50 @@ jobs:
           npx electron-builder --win --dir --publish never 2>&1 | Tee-Object -FilePath ..\builder-dir.log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
-            Write-Host "::warning::BUILDER_FAILED tail follows"
-            $lines = Get-Content ..\builder-dir.log -Tail 20
-            foreach ($l in $lines) {
-              $clean = ($l -replace '[^\x20-\x7E]', '?') -replace '%', '%25'
+            Write-Host "::warning::BUILDER_FAILED"
+            $all = Get-Content ..\builder-dir.log -ErrorAction SilentlyContinue
+            $errs = @($all | Where-Object { $_ -match '(?i)error|fail|nsis|makensis|portable|target|exception|denied|invalid|unable|abort' -or $_ -match '[^\x20-\x7E]' })
+            if ($errs.Count -eq 0) { $errs = @($all | Select-Object -Last 8) }
+            $errs | Select-Object -Last 8 | ForEach-Object {
+              $clean = ($_ -replace '[^\x20-\x7E]', '?') -replace '%', '%25'
               if ($clean.Length -gt 180) { $clean = $clean.Substring(0, 180) }
               Write-Host "::error::$clean"
             }
             exit $code
           }
-      - name: Build Windows EXE (NSIS installer + portable)
+      - name: Build Windows NSIS installer
         working-directory: desktop
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
-          npx electron-builder --win --publish never 2>&1 | Tee-Object -FilePath ..\builder.log
+          npx electron-builder --win nsis --publish never 2>&1 | Tee-Object -FilePath ..\builder-nsis.log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
-            Write-Host "::warning::BUILDER_FAILED tail follows"
-            $lines = Get-Content ..\builder.log -Tail 20
-            foreach ($l in $lines) {
-              $clean = ($l -replace '[^\x20-\x7E]', '?') -replace '%', '%25'
+            Write-Host "::warning::BUILDER_FAILED"
+            $all = Get-Content ..\builder-nsis.log -ErrorAction SilentlyContinue
+            $errs = @($all | Where-Object { $_ -match '(?i)error|fail|nsis|makensis|portable|target|exception|denied|invalid|unable|abort' -or $_ -match '[^\x20-\x7E]' })
+            if ($errs.Count -eq 0) { $errs = @($all | Select-Object -Last 8) }
+            $errs | Select-Object -Last 8 | ForEach-Object {
+              $clean = ($_ -replace '[^\x20-\x7E]', '?') -replace '%', '%25'
+              if ($clean.Length -gt 180) { $clean = $clean.Substring(0, 180) }
+              Write-Host "::error::$clean"
+            }
+            exit $code
+          }
+      - name: Build Windows portable EXE
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          npx electron-builder --win portable --publish never 2>&1 | Tee-Object -FilePath ..\builder-portable.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            Write-Host "::warning::BUILDER_FAILED"
+            $all = Get-Content ..\builder-portable.log -ErrorAction SilentlyContinue
+            $errs = @($all | Where-Object { $_ -match '(?i)error|fail|nsis|makensis|portable|target|exception|denied|invalid|unable|abort' -or $_ -match '[^\x20-\x7E]' })
+            if ($errs.Count -eq 0) { $errs = @($all | Select-Object -Last 8) }
+            $errs | Select-Object -Last 8 | ForEach-Object {
+              $clean = ($_ -replace '[^\x20-\x7E]', '?') -replace '%', '%25'
               if ($clean.Length -gt 180) { $clean = $clean.Substring(0, 180) }
               Write-Host "::error::$clean"
             }
