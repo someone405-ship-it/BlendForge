@@ -1,0 +1,51 @@
+name: Package ZeroScript fix
+
+# Builds the fixed ZeroScript 2.3.1 download (ZeroScript-Fixed-v2.3.1.zip) from
+# the sources in zeroscript/ and attaches it as a downloadable workflow artifact.
+# The same zip is also committed at the repository root and attached to the
+# "zeroscript-fixed-v2.3.1" release, so there are three ways to grab it.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+    paths:
+      - "zeroscript/**"
+      - ".github/workflows/zeroscript-package.yml"
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sanity checks
+        run: |
+          set -euo pipefail
+          python3 -m py_compile zeroscript/bridge.py zeroscript/launch_studio_mcp.py
+          python3 - <<'EOF'
+          import json, pathlib
+          json.loads(pathlib.Path("zeroscript/zeroscript-extension/manifest.json").read_text())
+          print("manifest.json OK")
+          EOF
+          for f in $(find zeroscript/zeroscript-extension -name '*.js'); do node --check "$f"; done
+          echo "all JS files parse"
+
+      - name: Build ZeroScript-Fixed-v2.3.1.zip
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          rm -rf /tmp/stage
+          mkdir -p /tmp/stage/ZeroScript-Fixed-v2.3.1
+          tar -C zeroscript -cf - \
+            --exclude='__pycache__' --exclude='logs' --exclude='*.zip' --exclude='*.pyc' . \
+            | tar -C /tmp/stage/ZeroScript-Fixed-v2.3.1 -xf -
+          (cd /tmp/stage && zip -qr -X "$GITHUB_WORKSPACE/dist/ZeroScript-Fixed-v2.3.1.zip" ZeroScript-Fixed-v2.3.1)
+          ls -lh dist/ZeroScript-Fixed-v2.3.1.zip
+          unzip -l dist/ZeroScript-Fixed-v2.3.1.zip | tail -3
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZeroScript-Fixed-v2.3.1
+          path: dist/ZeroScript-Fixed-v2.3.1.zip
+          if-no-files-found: error
