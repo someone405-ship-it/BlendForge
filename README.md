@@ -121,6 +121,13 @@ public/              PWA manifest, icon, offline service worker
 capacitor.config.json  native iOS/Android shell config
 ```
 
+## Windows desktop app (.exe)
+
+BlendForge also ships as a native Windows app (our original Electron shell in [`desktop/`](desktop/README.md) around the same web build):
+
+- **Download**: each GitHub Release contains both the Android APK (`blendforge-<tag>.apk`) and the Windows builds (`BlendForge-<version>-nsis.exe` installer, `BlendForge-<version>-portable.exe` single-file portable — no install needed).
+- **Build locally**: `cd desktop && npm ci && npm run prepare:web && npm run dist:win` (Node 20+; outputs in `desktop/release/`).
+
 ## Product rules kept
 
 Stability and touch usability first · every visible button works · advanced features are modular panels over one stable core · no paywall on editing/exporting your own work · no fake format claims.

@@ -1,0 +1,36 @@
+{
+  "name": "blendforge-desktop",
+  "version": "1.4.0",
+  "private": true,
+  "description": "BlendForge desktop app (Windows) — original Electron shell around the BlendForge web build.",
+  "main": "main.js",
+  "scripts": {
+    "prepare:web": "npm --prefix .. run build && node copy-dist.js",
+    "start": "node copy-dist.js && electron .",
+    "dist:win": "electron-builder --win --publish never",
+    "pack:win": "electron-builder --win --dir --publish never"
+  },
+  "devDependencies": {
+    "electron": "^31.3.0",
+    "electron-builder": "^24.13.3"
+  },
+  "build": {
+    "appId": "com.blendforge.app",
+    "productName": "BlendForge",
+    "asar": false,
+    "files": ["main.js", "serve.js", "dist/**", "package.json"],
+    "directories": { "output": "release" },
+    "win": {
+      "target": ["nsis", "portable"],
+      "artifactName": "${productName}-${version}-${target}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "BlendForge"
+    }
+  }
+}
