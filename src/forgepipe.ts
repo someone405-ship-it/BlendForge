@@ -244,6 +244,16 @@ function applyOp(part: PartState, seg: string, env: Map<string, PartState>, line
       c.faces = c.faces.map(f => [...f].reverse()); // reflection flips winding; reverse to restore it
       return { ...part, mesh: combineMeshes([{ mesh }, { mesh: c }]) };
     }
+    case 'pattern_grid': {
+      const nx = Math.max(1, Math.round(num(a[0], lineNo, 'countX')));
+      const nz = Math.max(1, Math.round(num(a[1], lineNo, 'countZ')));
+      const dx = num(a[2], lineNo, 'dx'); const dz = num(a[3], lineNo, 'dz');
+      const dy = a[4] !== undefined ? num(a[4], lineNo, 'dy') : 0;
+      const parts: { mesh: MeshData }[] = [];
+      for (let ix = 0; ix < nx; ix++) for (let iz = 0; iz < nz; iz++)
+        parts.push({ mesh: translate(mesh, [dx * ix, dy * iz, dz * iz]) });
+      return { ...part, mesh: combineMeshes(parts) };
+    }
     case 'pattern_linear': {
       const count = Math.max(1, Math.round(num(a[0], lineNo, 'count')));
       const d: Vec3 = [num(a[1], lineNo, 'dx'), num(a[2], lineNo, 'dy'), num(a[3], lineNo, 'dz')];
@@ -459,4 +469,33 @@ assert size_y(lamp) > 1.8`,
 tower = box(1, 2.4, 1) | subdiv(2) | twist(120) | move(0, 1.2, 0) | mat("#a78bfa")
 assert grounded(tower)
 assert size_y(tower) > 2`,
+  'House': `# Walls, pitched roof, chimney, door and windows merged into one build
+_body = box(4, 2, 3) | move(0, 1, 0)
+_roofL = box(2.7, 0.16, 3.5) | move(-1.12, 2.42, 0) | rot(0, 0, -36)
+_roofR = box(2.7, 0.16, 3.5) | move(1.12, 2.42, 0) | rot(0, 0, 36)
+_chim = box(0.45, 1.1, 0.45) | move(1.35, 3.0, -0.7)
+_door = box(0.95, 1.65, 0.08) | move(0, 0.83, 1.52)
+_winL = box(0.8, 0.8, 0.08) | move(-1.3, 1.25, 1.52)
+_winR = box(0.8, 0.8, 0.08) | move(1.3, 1.25, 1.52)
+house = _body | merge(_roofL) | merge(_roofR) | merge(_chim) | merge(_door) | merge(_winL) | merge(_winR) | mat("wood")
+assert grounded(house)
+assert size_y(house) > 2.8`,
+  'Robot arm': `# Pedestal, shoulder, upper arm, elbow, forearm and gripper
+_base = cyl(0.85, 0.25) | move(0, 0.125, 0)
+_post = cyl(0.4, 0.9) | move(0, 0.7, 0)
+_shoulder = sphere(0.42) | move(0, 1.25, 0)
+_upper = rod(0, 1.25, 0, 0, 2.5, 0.9, 0.17)
+_elbow = sphere(0.3) | move(0, 2.5, 0.9)
+_fore = rod(0, 2.5, 0.9, 0, 2.1, 2.0, 0.13)
+_gripL = box(0.09, 0.5, 0.09) | move(-0.16, 1.85, 2.05)
+_gripR = box(0.09, 0.5, 0.09) | move(0.16, 1.85, 2.05)
+arm = _base | merge(_post) | merge(_shoulder) | merge(_upper) | merge(_elbow) | merge(_fore) | merge(_gripL) | merge(_gripR) | mat("steel")
+assert grounded(arm)
+assert size_y(arm) > 2.3`,
+  'City blocks': `# A 3x3 grid of blocks and towers, patterned in X and Z
+_b1 = box(1.6, 1, 1.6) | move(0, 0.5, 0) | pattern_grid(3, 3, 2.2, 2.2)
+_b2 = box(1.1, 2.2, 1.1) | move(0, 1.1, 0) | pattern_grid(3, 3, 2.2, 2.2)
+city = _b1 | merge(_b2) | mat("steel")
+assert grounded(city)
+assert size_x(city) > 5`,
 };

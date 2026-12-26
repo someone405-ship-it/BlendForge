@@ -38,7 +38,7 @@ TypeScript on BlendForge's own mesh kernel.
   booleans `union/cut/intersect`, `merge`, `pattern_linear/pattern_radial`,
   `mat(...)`, transactional `assert volume/size_*/tris/verts/watertight/
   grounded`)
-- UI: BlendForge's **Pipe Script** workspace (18th tab) — editor, 10 sample scripts, run-to-scene, colour-coded assert log, language card
+- UI: BlendForge's **Pipe Script** workspace (18th tab) — editor, 13 sample scripts, run-to-scene, colour-coded assert log, language card
 - AI access: command-palette samples + the existing BlendForge MCP bridge
   (`mcp-server/`) remains the way external AI drives the live scene
 

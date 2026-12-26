@@ -8,7 +8,7 @@ import {
   MessageSquare, FolderOpen, Folder, Tag, Clock, History, ChevronDown, ChevronUp, Move, RotateCw, Maximize2,
   Crosshair, Magnet, Grid3x3, Circle, SquareDashed, Swords, Armchair, Lamp, Snowflake, Waves, Flame, Droplets,
   Info, Keyboard, Smartphone, Zap, Aperture, Scan, Check, TriangleAlert, FileJson, Share2, Timer, Repeat,
-  Accessibility, Contrast, WandSparkles, House, Landmark, Dumbbell, Hand, PenTool, Ruler, Cuboid, Type as TypeIcon, Spline, Footprints, Scissors, Terminal, User, Scale, ScrollText, ShieldCheck, Languages, FileText,
+  Accessibility, Contrast, WandSparkles, House, Landmark, Dumbbell, Hand, PenTool, Ruler, Cuboid, Type as TypeIcon, Spline, Footprints, Scissors, Terminal, ImageDown, User, Scale, ScrollText, ShieldCheck, Languages, FileText,
 } from 'lucide-react';
 import Viewport, { type ViewportApi, type EditSelection } from './components/Viewport';
 import type { BFObject, BFProject, MeshData, Settings, Vec3, Modifiers } from './types';
@@ -644,6 +644,15 @@ export default function App() {
     });
     addKeys(keys);
     toast(kind[0].toUpperCase() + kind.slice(1) + ' animation generated for ' + targets.length + ' object(s) — press Play');
+  };
+  const downloadViewportPng = () => {
+    const url = apiRef.current?.snapshot('beauty', pilotCameraId ?? undefined) ?? null;
+    if (!url) { toast('Viewport snapshot unavailable right now'); return; }
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = (project.name || 'blendforge') + '-viewport.png';
+    a.click();
+    toast('Viewport PNG downloaded');
   };
   const snapshotThumb = (): string | undefined => {
     try {
@@ -1357,7 +1366,7 @@ export default function App() {
           | bevel(sel,a) · extrude(sel,a) · inset(sel,a) · spin(sel,deg,steps)<br />
           selectors: top · bottom · sides · vertical · horizontal · front · back · left · right · rim · all<br />
           | union(p) · cut(p) · intersect(p) · merge(p)<br />
-          | pattern_linear(n,dx,dy,dz) · pattern_radial(n,axis)<br />
+          | pattern_linear(n,dx,dy,dz) · pattern_radial(n,axis) · pattern_grid(nx,nz,dx,dz)<br />
           | mat("#hex" | steel/gold/copper/plastic/neon/wood/clay)<br />
           assert volume(p) &gt; 1 · size_x/y/z(p) · tris(p) · verts(p)<br />
           assert watertight(p) · grounded(p)<br />
@@ -2784,6 +2793,7 @@ export default function App() {
     { label: 'ForgePipe: run Pipe frame sample', hint: 'Script', run: () => runPipeSource(PIPE_SAMPLES['Pipe frame']) },
     { label: 'ForgePipe: run Rocket sample', hint: 'Script', run: () => runPipeSource(PIPE_SAMPLES['Rocket']) },
     { label: 'ForgePipe: run Twisted tower sample', hint: 'Script', run: () => runPipeSource(PIPE_SAMPLES['Twisted tower']) },
+    { label: 'Save viewport PNG', hint: 'Render', run: () => downloadViewportPng() },
   ];
   const CATALOG = useMemo(() => buildCatalog({
     mats: MAT_PRESETS, prims: PRIMITIVES.slice(0, 9), assetKeys: Object.keys(ASSET_BUILDERS),
@@ -2881,6 +2891,7 @@ export default function App() {
         <button className="iconbtn" onClick={() => setPaletteOpen(true)} aria-label="Command palette (Ctrl K)"><Search size={19} /></button>
         <button className="pill" onClick={() => setWorkspace('mcp')} title="MCP bridge status"><span className={'dot' + (mcpConnected ? ' on' : '')} /><Plug size={14} /><span className="hide-mobile">MCP</span></button>
         <button className="primary hide-mobile" onClick={renderStill}><Camera size={17} />Render</button>
+        <button className="iconbtn hide-mobile" onClick={downloadViewportPng} aria-label="Download viewport PNG" title="Save viewport as PNG"><ImageDown size={18} /></button>
         <div style={{ position: 'relative' }}>
           <button className="iconbtn" onClick={() => { setImportOpen(!importOpen); setExportOpen(false); }} aria-label="Import" title="Import files"><Upload size={18} /></button>
           {importOpen && <div className="exportmenu">
