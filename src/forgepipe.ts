@@ -216,6 +216,34 @@ function applyOp(part: PartState, seg: string, env: Map<string, PartState>, line
       c.vertices = c.vertices.map(v => (Math.abs(v[1] - minY) < band ? [v[0], minY, v[2]] as Vec3 : v));
       return { ...part, mesh: c };
     }
+    case 'twist': {
+      const deg = num(a[0], lineNo, 'degrees');
+      const axisName = a[1] !== undefined ? ident(a[1], lineNo, 'axis').toLowerCase() : 'y';
+      const ai = axisName === 'x' ? 0 : axisName === 'z' ? 2 : 1;
+      const others = [0, 1, 2].filter(i => i !== ai);
+      const bb = bboxOf(mesh);
+      const lo = bb.min[ai], span = Math.max(1e-9, bb.max[ai] - lo);
+      const c = cloneMesh(mesh);
+      c.vertices = c.vertices.map(v => {
+        const t = (v[ai] - lo) / span;
+        const ang = THREE.MathUtils.degToRad(deg * t);
+        const cos = Math.cos(ang), sin = Math.sin(ang);
+        const u = v[others[0]], w = v[others[1]];
+        const out = [...v] as Vec3;
+        out[others[0]] = u * cos - w * sin;
+        out[others[1]] = u * sin + w * cos;
+        return out;
+      });
+      return { ...part, mesh: c };
+    }
+    case 'mirror': {
+      const axisName = a[0] !== undefined ? ident(a[0], lineNo, 'axis').toLowerCase() : 'x';
+      const ai = axisName === 'y' ? 1 : axisName === 'z' ? 2 : 0;
+      const c = cloneMesh(mesh);
+      c.vertices = c.vertices.map(v => { const o = [...v] as Vec3; o[ai] = -o[ai]; return o; });
+      c.faces = c.faces.map(f => [...f].reverse()); // reflection flips winding; reverse to restore it
+      return { ...part, mesh: combineMeshes([{ mesh }, { mesh: c }]) };
+    }
     case 'pattern_linear': {
       const count = Math.max(1, Math.round(num(a[0], lineNo, 'count')));
       const d: Vec3 = [num(a[1], lineNo, 'dx'), num(a[2], lineNo, 'dy'), num(a[3], lineNo, 'dz')];
@@ -398,4 +426,37 @@ _r1 = rod(-1.2, 2.4, -1.2, 1.2, 2.4, -1.2, 0.09)
 _r2 = rod(-1.2, 2.4, 1.2, 1.2, 2.4, 1.2, 0.09)
 frame = _l1 | merge(_l2) | merge(_l3) | merge(_l4) | merge(_r1) | merge(_r2) | mat("steel")
 assert size_y(frame) > 2`,
+  'Dining table': `# Wooden table: slab top on four square legs
+_top = box(3.2, 0.18, 1.8) | move(0, 0.89, 0)
+_l1 = box(0.16, 0.8, 0.16) | move(-1.35, 0.4, -0.65)
+_l2 = box(0.16, 0.8, 0.16) | move(1.35, 0.4, -0.65)
+_l3 = box(0.16, 0.8, 0.16) | move(-1.35, 0.4, 0.65)
+_l4 = box(0.16, 0.8, 0.16) | move(1.35, 0.4, 0.65)
+table = _top | merge(_l1) | merge(_l2) | merge(_l3) | merge(_l4) | mat("wood")
+assert grounded(table)
+assert size_x(table) > 3`,
+  'Rocket': `# Body, nose cone and three fins
+_body = cyl(0.55, 2.2) | move(0, 1.1, 0)
+_nose = cone(0.55, 1) | move(0, 2.7, 0)
+_fin = box(0.08, 0.9, 0.7) | move(0.72, 0.45, 0) | pattern_radial(3, y)
+rocket = _body | merge(_nose) | merge(_fin) | mat("plastic")
+assert grounded(rocket)
+assert size_y(rocket) > 3`,
+  'Bookshelf': `# One side panel mirrored to the other side, four shelves between
+_side = box(0.12, 2.2, 0.7) | move(-1.3, 1.1, 0)
+_shelves = box(2.7, 0.1, 0.65) | move(0, 0.25, 0) | pattern_linear(4, 0, 0.6, 0)
+shelf = _side | mirror(x) | merge(_shelves) | mat("wood")
+assert grounded(shelf)
+assert size_x(shelf) > 2.5`,
+  'Desk lamp': `# Base, angled arm and a cone shade
+_base = cyl(0.7, 0.18) | move(0, 0.09, 0)
+_arm = rod(0, 0.15, 0, 0.85, 1.85, 0, 0.05)
+_shade = cone(0.55, 0.7) | move(1.05, 1.7, 0)
+lamp = _base | merge(_arm) | merge(_shade) | mat("#f59e0b")
+assert grounded(lamp)
+assert size_y(lamp) > 1.8`,
+  'Twisted tower': `# Subdivided block twisted 120 degrees up its height
+tower = box(1, 2.4, 1) | subdiv(2) | twist(120) | move(0, 1.2, 0) | mat("#a78bfa")
+assert grounded(tower)
+assert size_y(tower) > 2`,
 };
